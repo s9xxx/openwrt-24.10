@@ -1,0 +1,102 @@
+name: '通用设置：IPK + LuCI + 中文 + iStore'
+description: 'OpenWrt 24.10 统一通用设置：IPK 包管理、预装 LuCI、简体中文内嵌、128M+ 机型预装 iStore（MT7621 除外）。新增 yml 只需 uses: ./.github/actions/common-setup 并传 target/subtarget。'
+author: 's9xxx'
+
+inputs:
+  target:
+    description: 'OpenWrt TARGET（如 ramips / mediatek / ath79）'
+    required: true
+  subtarget:
+    description: 'OpenWrt SUBTARGET（如 mt76x8 / filogic / generic）'
+    required: false
+    default: ''
+  istore:
+    description: '是否做 iStore vendor（配方已 vendor 过时传 false）'
+    required: false
+    default: 'true'
+  inject:
+    description: '是否按机型容量注入 iStore（128M+，MT7621 除外）'
+    required: false
+    default: 'true'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 应用通用设置（IPK + LuCI + 中文 + iStore 128M+）
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        SUBTARGET: ${{ inputs.subtarget }}
+        ENABLE_ISTORE: ${{ inputs.istore }}
+        ENABLE_INJECT: ${{ inputs.inject }}
+      run: |
+        set -euo pipefail
+        echo "===================================================="
+        echo " 通用设置：IPK + LuCI + 简体中文 + iStore"
+        echo " TARGET=$TARGET  SUBTARGET=$SUBTARGET"
+        echo " iStore vendor=$ENABLE_ISTORE  inject=$ENABLE_INJECT"
+        echo "===================================================="
+
+        # ---- 1) 校验基础配置（seed.config 已写好，由 yml 复制到 .config）----
+        grep -q '^# CONFIG_USE_APK is not set' config/seed.config \
+          && echo "✔ IPK 包管理（USE_APK=n，24.10 默认 BROKEN）" \
+          || echo "::warning::config/seed.config 未关闭 APK，产物可能是 APK 格式"
+        grep -q '^CONFIG_PACKAGE_luci=y' config/seed.config \
+          && echo "✔ 预装 LuCI" \
+          || echo "::warning::config/seed.config 未启用 LuCI"
+        grep -q '^CONFIG_LUCI_LANG_zh_Hans=y' config/seed.config \
+          && echo "✔ 简体中文语言包（zh_Hans）" \
+          || echo "::warning::config/seed.config 未启用中文"
+
+        # ---- 2) 移除全局 iStore 符号：改由「按机型 >=128M 注入」，避免小闪存机型被撑爆 ----
+        for f in config/seed.config devices/*/.config; do
+          [ -f "$f" ] || continue
+          if grep -q '^CONFIG_PACKAGE_luci-app-store=y$' "$f"; then
+            sed -i 's/^CONFIG_PACKAGE_luci-app-store=y$/# CONFIG_PACKAGE_luci-app-store is not set/' "$f"
+            echo "✔ 已移除 $f 的全局 iStore（改按机型 >=128M 注入）"
+          fi
+        done
+
+        # ---- 3) 应用 luci_mk.patch：把中文内嵌进 luci，避免独立语言包与本体抢 lmo 冲突 ----
+        if [ -f devices/common/patches/luci_mk.patch ]; then
+          if patch -p1 --forward --batch < devices/common/patches/luci_mk.patch >/dev/null 2>&1; then
+            echo "✔ luci_mk.patch 已应用（中文内嵌）"
+          else
+            echo "  luci_mk.patch 已应用过或冲突，跳过"
+          fi
+        fi
+
+        # ---- 4) vendor iStore + 强制中文默认语言（配方已 vendor 过时跳过）----
+        if [ "$ENABLE_ISTORE" = 'true' ] && [ -f devices/common/istore-zh.sh ]; then
+          echo ">>> vendor iStore + 强制中文 zh-cn"
+          bash devices/common/istore-zh.sh
+        elif [ "$ENABLE_ISTORE" != 'true' ]; then
+          echo ">>> iStore vendor=false（配方已处理），跳过"
+        fi
+
+        # ---- 5) 按闪存容量注入 iStore（>=128M），MT7621 按机型名排除 ----
+        if [ "$ENABLE_INJECT" = 'true' ]; then
+          if echo "$TARGET $SUBTARGET" | grep -qi 'mt7621'; then
+            echo ">>> MT7621 例外（$TARGET/$SUBTARGET）：不注入 iStore"
+          else
+            # 自动探测 image mk：优先 subtarget.mk，否则该 target 下全部 *.mk
+            mk=""
+            if [ -n "$SUBTARGET" ] && [ -f "target/linux/$TARGET/image/$SUBTARGET.mk" ]; then
+              mk="target/linux/$TARGET/image/$SUBTARGET.mk"
+            else
+              mk="$(ls target/linux/$TARGET/image/*.mk 2>/dev/null | tr '\n' ' ')"
+            fi
+            if [ -n "$mk" ] && [ -f devices/common/inject-istore-128m.py ]; then
+              echo ">>> 注入 iStore 到: $mk"
+              python3 devices/common/inject-istore-128m.py --no-error-if-empty \
+                --exclude mt7621 $mk \
+                || echo "::warning::iStore 注入有异常，请检查日志"
+            else
+              echo "::warning::未找到 image mk 文件，跳过 iStore 注入"
+            fi
+          fi
+        fi
+
+        echo "===================================================="
+        echo "✔ 通用设置完成"
+        echo "===================================================="

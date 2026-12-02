@@ -1,0 +1,254 @@
+# ============================================================
+# 样板 workflow：演示如何「一行调用」通用设置
+# 新增 target 时：复制本文件 → 改 name / TARGET / SUBTARGET / group 即可
+# 通用设置（IPK + LuCI + 中文 + iStore ≥128M、MT7621 除外）由
+#   uses: ./.github/actions/common-setup
+# 统一处理，无需在每个 yml 重复写配置逻辑。
+# ============================================================
+name: 📦 OpenWrt 24.10 样板 Build (ramips-mt76x8)
+
+on:
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: '编译完成后发布 Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: openwrt-2410-build-template
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  TARGET: ramips
+  SUBTARGET: mt76x8
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 8G
+
+jobs:
+  build:
+    name: 🏗️ ${{ env.TARGET }}-${{ env.SUBTARGET }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache /usr/local/share/boost \
+                      /usr/local/lib/node_modules /usr/lib/jvm \
+                      /usr/share/swift /usr/share/miniconda /usr/share/rust \
+                      /usr/share/kotlinc /usr/share/gradle-* /opt/az \
+                      /opt/microsoft /usr/local/aws-cli /usr/local/.ghcup \
+                      /etc/mysql /etc/php /usr/local/go /opt/pipx 2>/dev/null || true
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd /snap /var/lib/snapd 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile /mnt/swapfile 2>/dev/null || true
+          if sudo fallocate -l 4G /swapfile 2>/dev/null; then
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null 2>&1 && sudo swapon /swapfile && echo '>>> swap 4G 已启用'
+          fi
+          df -h / | tail -1
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3 || sudo -E apt-get update -qq
+          for i in 1 2 3; do
+            if timeout 1500 sudo -E apt-get install -y --no-install-recommends \
+              ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+              build-essential bzip2 ccache clang cmake cpio curl \
+              device-tree-compiler flex gawk gcc-multilib g++-multilib \
+              genisoimage gettext git gperf haveged help2man intltool \
+              libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev \
+              libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+              libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
+              libssl-dev libtool libxslt1-dev lld llvm lrzsz msmtp ninja-build \
+              p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+              python3-setuptools qemu-utils rsync scons squashfs-tools \
+              subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto \
+              xxd zlib1g-dev; then
+              echo '>>> 依赖安装完成'
+              break
+            fi
+            echo ">>> 第 $i 次安装失败，30 秒后重试"
+            sleep 30
+          done
+
+      - name: 恢复 ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-openwrt-2410-${{ env.TARGET }}-${{ env.SUBTARGET }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-openwrt-2410-${{ env.TARGET }}-${{ env.SUBTARGET }}-
+
+      - name: 更新并安装 feeds
+        run: |
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a && ./scripts/feeds install -a; then
+              echo '>>> feeds 完成'
+              break
+            fi
+            echo ">>> 第 $i 次 feeds 失败，20 秒后重试"
+            rm -rf feeds
+            sleep 20
+            [ "$i" = '3' ] && exit 1
+          done
+
+      # ★★★ 新增 yml 只需这一个步骤，通用设置全部收敛在此 action ★★★
+      - name: 通用设置（IPK + LuCI + 中文 + iStore ≥128M）
+        uses: ./.github/actions/common-setup
+        with:
+          target: ${{ env.TARGET }}
+          subtarget: ${{ env.SUBTARGET }}
+
+      - name: 生成 .config
+        run: |
+          set -euo pipefail
+          cp config/seed.config .config
+          {
+            echo "CONFIG_TARGET_${TARGET}=y"
+            [ -n "${SUBTARGET}" ] && echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}=y"
+            echo 'CONFIG_TARGET_MULTI_PROFILE=y'
+            echo 'CONFIG_TARGET_PER_DEVICE_ROOTFS=y'
+            echo 'CONFIG_DEVEL=y'
+            echo 'CONFIG_CCACHE=y'
+            echo '# CONFIG_SIGNED_PACKAGES is not set'
+            echo '# CONFIG_SIGNATURE_CHECK is not set'
+          } >> .config
+          make defconfig
+          # 先全部关闭机型，再全部开启，确保 defconfig 按 ipk 解析所有符号
+          sed -i -E 's|^CONFIG_TARGET_DEVICE_([A-Za-z0-9_-]+)=y$|# CONFIG_TARGET_DEVICE_\1 is not set|' .config
+          sed -i -E 's/^# (CONFIG_TARGET_DEVICE_[A-Za-z0-9_-]+) is not set$/\1=y/' .config
+          make defconfig
+          sel=$(grep -c '^CONFIG_TARGET_DEVICE_.*=y$' .config || true)
+          echo ">>> 机型数: ${sel:-0}"
+          grep -q '^CONFIG_PACKAGE_luci=y' .config || echo "::warning::LuCI 未启用"
+          grep -q '^CONFIG_LUCI_LANG_zh_Hans=y' .config || echo "::warning::中文未启用"
+          grep -q '^# CONFIG_USE_APK is not set' .config && echo ">>> IPK 包管理已生效" \
+            || echo "::warning::USE_APK 未关闭"
+          echo "目标: $TARGET ${SUBTARGET:-（无 subtarget）}"
+
+      - name: 下载源码包
+        run: |
+          for i in 1 2 3; do
+            if make -j8 download < /dev/null; then echo '>>> 下载完成'; break; fi
+            echo ">>> 第 $i 次下载有失败项，重试"
+            sleep 15
+          done
+          make -j1 download < /dev/null 2>&1 | tail -20 || true
+
+      - name: 编译固件
+        run: |
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS=1 CCACHE_NOHASHDIR=1
+          mkdir -p "$CCACHE_DIR"
+          ccache -z 2>/dev/null || true
+          set -o pipefail
+          if make -j"$(nproc)" 2>&1 | tee build.log; then
+            echo '>>> 编译成功'
+          else
+            echo '::warning::并行编译失败，单线程 V=s 复现真实错误'
+            make -j1 V=s 2>&1 | tee -a error.log || true
+            tail -150 error.log || true
+            exit 1
+          fi
+          ccache -s 2>/dev/null || true
+
+      - name: 上传编译日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ env.TARGET }}-${{ env.SUBTARGET }}
+          path: |
+            build.log
+            error.log
+            .config
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: 收集产物
+        run: |
+          set -euo pipefail
+          d="bin/targets/$TARGET"
+          [ -n "$SUBTARGET" ] && d="$d/$SUBTARGET"
+          mkdir -p out
+          if [ -d "$d" ]; then
+            find "$d" -maxdepth 1 -type f \
+              \( -name '*.bin' -o -name '*.itb' -o -name '*.img' -o -name '*.img.gz' \
+                 -o -name '*.vmdk' -o -name '*.qcow2' -o -name '*.ubi' -o -name '*.trx' \
+                 -o -name '*.tar.gz' -o -name '*.squashfs' -o -name '*.efi' \
+                 -o -name 'sha256sums' -o -name 'profiles.json' -o -name '*.buildinfo' \) \
+              -exec cp -f {} out/ \; 2>/dev/null || true
+          fi
+          n=$(ls out 2>/dev/null | wc -l)
+          echo "产物文件: $n 个"
+          [ "$n" -gt 0 ] || { echo "::error::$d 下没有产物"; exit 1; }
+          (cd out && sha256sum ./* > sha256sums.txt)
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-${{ env.TARGET }}-${{ env.SUBTARGET }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: warn
+
+  release:
+    name: 📦 发布 Release
+    needs: build
+    if: ${{ inputs.make_release == true }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 下载产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: images-${{ env.TARGET }}-${{ env.SUBTARGET }}
+          path: out/
+          merge-multiple: true
+
+      - name: 发布（同一 tag 只发布一次）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          n=$(find out -type f 2>/dev/null | wc -l)
+          echo "汇总产物: $n 个文件"
+          [ "$n" -gt 0 ] || { echo "::error::没有可发布的产物"; exit 1; }
+          (cd out && sha256sum ./* > sha256sums-all.txt)
+          TAG="openwrt-24.10-${{ env.TARGET }}-${{ env.SUBTARGET }}-$(TZ=Asia/Shanghai date +%Y%m%d)"
+          cat > notes.md <<'EOF'
+          OpenWrt 24.10 固件：${{ env.TARGET }}/${{ env.SUBTARGET }}
+
+          - 包管理：IPK（USE_APK=n）
+          - 界面：LuCI + 简体中文（luci.main.lang=zh-cn）
+          - 软件市场：iStore；闪存 <128M 的机型（MT7621 等）不集成
+          - 通用设置：uses ./.github/actions/common-setup
+          - 运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EOF
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "OpenWrt 24.10 ${{ env.TARGET }}-${{ env.SUBTARGET }} ($(TZ=Asia/Shanghai date +%Y-%m-%d))" --notes-file notes.md || true
+          else
+            gh release edit "$TAG" --title "OpenWrt 24.10 ${{ env.TARGET }}-${{ env.SUBTARGET }} ($(TZ=Asia/Shanghai date +%Y-%m-%d))" --notes-file notes.md || true
+          fi
+          for i in 1 2 3 4 5; do
+            if gh release upload "$TAG" out/* --clobber; then
+              echo ">>> 已发布/更新: $TAG"
+              exit 0
+            fi
+            sleep $((i*30))
+          done
+          echo '::error::Release 上传失败，产物已保留在 Actions artifact'
+          exit 1
