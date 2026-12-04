@@ -1,0 +1,436 @@
+name: 📦 OpenWrt mt7981 Build
+
+on:
+  schedule:
+    - cron: '37 07 * * 2'   # 北京时间周二 15:00 错峰轮询
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: '编译完成后发布 Release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: openwrt-build-mt7981
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  TARGET: mediatek
+  SUBTARGET: filogic
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 8G
+
+jobs:
+  build:
+    name: 🏗️ mt7981 (组 ${{ matrix.group }}/${{ matrix.total }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        group: [0, 1, 2, 3, 4, 5, 6, 7]
+        total: [8]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache /usr/local/share/boost \
+                      /usr/local/lib/node_modules /usr/lib/jvm \
+                      /usr/share/swift /usr/share/miniconda /usr/share/rust \
+                      /usr/share/kotlinc /usr/share/gradle-* /opt/az \
+                      /opt/microsoft /usr/local/aws-cli /usr/local/.ghcup \
+                      /etc/mysql /etc/php /usr/local/go /opt/pipx 2>/dev/null || true
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd /snap /var/lib/snapd 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile /mnt/swapfile 2>/dev/null || true
+          if sudo fallocate -l 4G /swapfile 2>/dev/null; then
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null 2>&1 && sudo swapon /swapfile && echo '>>> swap 4G 已启用'
+          fi
+          df -h / | tail -1
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3 || sudo -E apt-get update -qq
+          for i in 1 2 3; do
+            if timeout 1500 sudo -E apt-get install -y --no-install-recommends \
+              ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+              build-essential bzip2 ccache clang cmake cpio curl \
+              device-tree-compiler flex gawk gcc-multilib g++-multilib \
+              genisoimage gettext git gperf haveged help2man intltool \
+              libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev \
+              libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+              libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
+              libssl-dev libtool libxslt1-dev lld llvm lrzsz msmtp ninja-build \
+              p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+              python3-setuptools qemu-utils rsync scons squashfs-tools \
+              subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto \
+              xxd zlib1g-dev; then
+              echo '>>> 依赖安装完成'
+              break
+            fi
+            echo ">>> 第 $i 次安装失败，30 秒后重试"
+            sleep 30
+          done
+
+      - name: 恢复 ccache（跨分组/跨运行共享）
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-openwrt-mt7981-${{ github.run_id }}-g${{ matrix.group }}
+          restore-keys: |
+            ccache-openwrt-mt7981-
+
+      - name: 更新并安装 feeds（含 iStore）
+        run: |
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a && ./scripts/feeds install -a; then
+              echo '>>> feeds 完成'
+              break
+            fi
+            echo ">>> 第 $i 次 feeds 失败，20 秒后重试"
+            rm -rf feeds
+            sleep 20
+            [ "$i" = '3' ] && exit 1
+          done
+
+      - name: 通用设置（IPK + LuCI + 中文 + iStore ≥128M）
+        uses: ./.github/actions/common-setup
+        with:
+          target: ${{ env.TARGET }}
+          subtarget: ${{ env.SUBTARGET }}
+
+      - name: 生成 .config（IPK + LuCI/Argon/中文 + iStore + 本组机型）
+        run: |
+          set -euo pipefail
+          cp config/seed.config .config
+          {
+            echo "CONFIG_TARGET_${TARGET}=y"
+            [ -n "${SUBTARGET}" ] && echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}=y"
+            echo 'CONFIG_TARGET_MULTI_PROFILE=y'
+            echo 'CONFIG_TARGET_PER_DEVICE_ROOTFS=y'
+            echo 'CONFIG_DEVEL=y'
+            echo 'CONFIG_CCACHE=y'
+            echo '# CONFIG_SIGNED_PACKAGES is not set'
+            echo '# CONFIG_SIGNATURE_CHECK is not set'
+          } >> .config
+          make defconfig
+          # 先全部关闭机型，再按平台列表开启
+          sed -i -E 's|^CONFIG_TARGET_DEVICE_([A-Za-z0-9_-]+)=y$|# CONFIG_TARGET_DEVICE_\1 is not set|' .config
+          cat >> .config <<'DEVS'
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_abt_asr3000=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_airpi_ap3000m=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_airtel_aap4221zy=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_alwaylink_m01k43=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_asus_rt-ax52=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_asus_rt-ax57m=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_bazis_ax3000wm=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_benton_sn-r1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_buffalo_wsr-3000ax4p=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cetron_ct3003=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_a10-stock=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_a10-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_comfast_cf-e393ax=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_comfast_cf-wa933=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_comfast_cf-wa933-ubi=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_comfast_cf-wr632ax=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_comfast_cf-wr632ax-ubi=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_comfast_cf-wr632ax-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_comfast_cf-xr186=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_confiabits_mt7981=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_creatlentem_clt-r30b1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_creatlentem_clt-r30b1-112m=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_creatlentem_clt-r30b1-ubi=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_ap3000-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_ap3000outdoor-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_ap3000wall-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_m3000-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_m3000-v1-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_m3000-v2-yt8821=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_m3000-v2-yt8821-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_p2-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_re3000-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_tr3000-256mb-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_tr3000-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_tr3000-v1-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wbr3000uax-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wbr3000uax-v1-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000e-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000e-v1-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000h-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000h-v1-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000p-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000p-v1-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000s-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000s-v1-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cudy_wr3000u-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_dlink_aquila-pro-ai-e30-a1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_dlink_aquila-pro-ai-m30-a1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_edgecore_eap111=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_elecom_wrc-x3000gs3=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_gatonetworks_gdsp=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-mt2500=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-mt2500-airoha=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-mt3000=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-x3000=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-xe3000=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_globitel_bt-r320=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_h3c_magic-nx30-pro=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_huasifei_wh3000=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_huasifei_wh3000-pro-emmc=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_huasifei_wh3000-pro-nand=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_huasifei_wh3000r-nand=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_imou_hx21=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_iptime_ax3000m=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_iptime_ax3000q=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_iptime_ax3000se=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_iptime_ax3000sm=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_jcg_q30-pro=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_kebidumei_ax3000-u22=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_keenetic_kap-630=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_keenetic_kn-1012=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_keenetic_kn-3411=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_keenetic_kn-3711=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_keenetic_kn-3811=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_keenetic_kn-3911=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_keenetic_kn-4410=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_konka_komi-a31=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_livinet_li320=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_mediatek_mt7981-rfb=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_mercusys_mr80x-v3=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_mercusys_mr85x=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_mercusys_mr85x-ubi=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netcraze_nap-630=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netcraze_nc-1012=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netcraze_nc-3411=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netcraze_nc-4410=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netgear_eax17=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netis_eap930-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netis_n6-v2=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netis_nx30v2=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netis_nx31=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netis_nx32u=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_nokia_ea0326gmp=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_nradio_c8-668gl=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_openembed_som7981=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_openfi_6c=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7-ubi=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_routerich_ax3000=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_routerich_ax3000-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_routerich_ax3000-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_snr_snr-cpe-ax2=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_teltonika_rutc50=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_tenbay_wr3000k=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_teralink_tl3020-256mb=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_totolink_x6000r=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_tplink_f65-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_tplink_fr365-v1=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_ubnt_unifi-6-plus=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_unielec_u7981-01-emmc=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_unielec_u7981-01-nand=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_wavlink_wl-wn551x3=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_wavlink_wl-wn573hx3=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_wavlink_wl-wn586x3=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_wavlink_wl-wn586x3b=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_wavlink_wl-wnt100x3=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_wavlink_wl-wnt100x3-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_widelantech_wap430x=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-ax3000t=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-ax3000t-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-wr30u-stock=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-wr30u-ubootmod=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_yuncore_ax835=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zbtlink_zbt-z8102ax=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zbtlink_zbt-z8102ax-v2=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zbtlink_zbt-z8103ax=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zbtlink_zbt-z8103ax-c=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zbtlink_zbt-z8105ax-c=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zbtlink_zbt-z8106ax-s=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zbtlink_zbt-z8106ax-t=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zbtlink_zbt-z8114ax-ds=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zyxel_nwa50ax-pro=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zyxel_nwa55ax-pro=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zyxel_nwa55ax-ptp=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_zyxel_wax300h=y
+          DEVS
+          make defconfig
+          # 排除 <8M 小闪存机型：完整 LuCI 固件约 6MB，4M 机型会被镜像大小限制卡死
+          bash devices/common/exclude-small-flash.sh "${TARGET}" "${SUBTARGET}" .config
+          make defconfig
+          # 按取模切片：本 job 只保留 group 对应的机型
+          total_devs=$(grep -c '^CONFIG_TARGET_DEVICE_.*=y$' .config || true)
+          [ "${total_devs:-0}" -gt 0 ] || { echo "::error::没有可用机型"; exit 1; }
+          i=0
+          while IFS= read -r d; do
+            if [ $((i % ${{ matrix.total }})) -ne "${{ matrix.group }}" ]; then
+              sed -i "s|^${d}=y\$|# ${d} is not set|" .config
+            fi
+            i=$((i+1))
+          done < <(grep '^CONFIG_TARGET_DEVICE_.*=y$' .config | sort)
+          make defconfig
+          sel=$(grep -c '^CONFIG_TARGET_DEVICE_.*=y$' .config || true)
+          echo ">>> 本组机型: ${sel:-0} / ${total_devs}（组 ${{ matrix.group }}/${{ matrix.total }}）"
+          [ "${sel:-0}" -gt 0 ] || { echo '::warning::本组无机型，跳过编译'; echo 'EMPTY=1' >> "$GITHUB_ENV"; exit 0; }
+          grep -q '^CONFIG_PACKAGE_luci=y' .config || echo "::warning::LuCI 未启用"
+          grep -q '^CONFIG_PACKAGE_luci-theme-argon=y' .config || echo "::warning::argon 未启用"
+          # WiFi 校验：跟随仓库配置，不写死具体驱动；刷机后 LuCI 网络页必须能起无线
+          if [ "$TARGET" = "mediatek" ]; then
+            grep -q '^CONFIG_PACKAGE_wifi-scripts=y$' .config \
+              || { echo "::error::wifi-scripts 未进 rootfs，刷机后网络页没有无线"; exit 1; }
+            grep -qE '^CONFIG_PACKAGE_wpad-[a-z0-9-]+=y$' .config \
+              || { echo "::error::wpad 未选中，MT798x 无法起 AP"; exit 1; }
+            echo "✔ MT798x WiFi：wifi-scripts + wpad 已就绪，驱动跟随设备 profile"
+          fi
+          echo "目标: $TARGET ${SUBTARGET:-（无 subtarget）}"
+
+      - name: 下载源码包
+        if: env.EMPTY != '1'
+        run: |
+          for i in 1 2 3; do
+            if make -j8 download < /dev/null; then echo '>>> 下载完成'; break; fi
+            echo ">>> 第 $i 次下载有失败项，重试"
+            sleep 15
+          done
+          make -j1 download < /dev/null 2>&1 | tail -20 || true
+
+      - name: 编译固件
+        if: env.EMPTY != '1'
+        run: |
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS=1 CCACHE_NOHASHDIR=1
+          mkdir -p "$CCACHE_DIR"
+          ccache -z 2>/dev/null || true
+          set -o pipefail
+          if make -j"$(nproc)" 2>&1 | tee build.log; then
+            echo '>>> 编译成功'
+          else
+            echo '::warning::并行编译失败，单线程 V=s 复现真实错误'
+            make -j1 V=s 2>&1 | tee -a error.log || true
+            tail -150 error.log || true
+            exit 1
+          fi
+          ccache -s 2>/dev/null || true
+
+      - name: 上传编译日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-mt7981-g${{ matrix.group }}
+          path: |
+            build.log
+            error.log
+            .config
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: 收集产物
+        if: env.EMPTY != '1'
+        run: |
+          set -euo pipefail
+          d="bin/targets/$TARGET"
+          [ -n "$SUBTARGET" ] && d="$d/$SUBTARGET"
+          mkdir -p out
+          if [ -d "$d" ]; then
+            find "$d" -maxdepth 1 -type f \
+              \( -name '*.bin' -o -name '*.itb' -o -name '*.img' -o -name '*.img.gz' \
+                 -o -name '*.vmdk' -o -name '*.qcow2' -o -name '*.ubi' -o -name '*.trx' \
+                 -o -name '*.tar.gz' -o -name '*.squashfs' -o -name '*.efi' \
+                 -o -name 'sha256sums' -o -name 'profiles.json' -o -name '*.buildinfo' \) \
+              -exec cp -f {} out/ \; 2>/dev/null || true
+          fi
+          # 不发布 openwrt_one 机型（主线通用回退产物），即使编译误选也剔除
+          find out -maxdepth 1 -type f \( -name '*openwrt_one*' -o -name '*openwrt-one*' \) -print -delete 2>/dev/null || true
+          n=$(ls out 2>/dev/null | wc -l)
+          echo "产物文件: $n 个"
+          [ "$n" -gt 0 ] || { echo "::error::$d 下没有产物"; exit 1; }
+          (cd out && sha256sum ./* > sha256sums.txt)
+
+      - name: 上传产物
+        if: env.EMPTY != '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-mt7981-g${{ matrix.group }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: warn
+
+  release:
+    name: 📦 汇总发布 Release
+    needs: build
+    if: ${{ github.event_name == 'schedule' || inputs.make_release != false }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 下载全部分组产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: images-mt7981-g*
+          path: out/
+          merge-multiple: true
+
+      - name: 生成汇总校验并发布（同一 tag 只发布一次）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          # Release 二次兜底：artifact 中残留的 openwrt_one 一律不上传
+          find out -maxdepth 1 -type f \( -name '*openwrt_one*' -o -name '*openwrt-one*' \) -print -delete 2>/dev/null || true
+          n=$(find out -type f 2>/dev/null | wc -l)
+          echo "汇总产物: $n 个文件"
+          [ "$n" -gt 0 ] || { echo "::error::没有可发布的产物"; exit 1; }
+          (cd out && sha256sum ./* > sha256sums-all.txt)
+          TAG="openwrt-main-mt7981-$(TZ=Asia/Shanghai date +%Y%m%d)"
+          cat > notes.md <<'EOF'
+          OpenWrt 主线固件：mt7981（target: mediatek / filogic）
+
+          - 主线源仓库：openwrt/openwrt（s9xxx/openwrt-build）
+          - 主线：main
+          - 包管理：IPK（USE_APK=n）
+          - 界面：LuCI + luci-theme-argon + 简体中文（luci.main.lang=zh_cn）
+          - 软件市场：iStore；闪存 <128M 的机型（MT7621 等）不集成
+          - 编译：8 组并行 + ccache 跨运行共享
+          - 定时：北京时间周三错峰轮询编译
+          - 运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EOF
+          # 发布前随机错峰 0~180s，避免多 workflow 同时打爆 API 限流
+          sleep $(( RANDOM % 180 ))
+          for i in $(seq 1 20); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "OpenWrt 主线 mt7981 ($(TZ=Asia/Shanghai date +%Y-%m-%d))" --notes-file notes.md >/dev/null 2>&1 || true
+              break
+            fi
+            if gh release create "$TAG" --title "OpenWrt 主线 mt7981 ($(TZ=Asia/Shanghai date +%Y-%m-%d))" --notes-file notes.md >/dev/null 2>&1; then
+              break
+            fi
+            echo "Release 就绪失败(第 $i 次)，60s 后重试"
+            sleep 60
+          done
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo '::error::Release 创建失败（API 限流或权限不足）'
+            exit 1
+          fi
+          for i in $(seq 1 40); do
+            if gh release upload "$TAG" out/* --clobber >/dev/null 2>&1; then
+              echo ">>> 已发布/更新: $TAG"
+              exit 0
+            fi
+            if [ "$i" -ge 4 ]; then sleep 120; else sleep 30; fi
+          done
+          echo '::error::Release 上传失败，产物已保留在 Actions artifact'
+          exit 1

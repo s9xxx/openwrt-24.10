@@ -1,0 +1,368 @@
+name: 📦 Kwrt/Lede mediatek_filogic_mt7986 Build
+
+on:
+  schedule:
+    - cron: '17 07 * * 2'   # 北京时间周二 15:00 错峰轮询
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: '编译完成后发布 Release'
+        type: boolean
+        default: true
+      full_diy:
+        description: '额外执行 common diy.sh（含外部 wget/git 拉取，默认关闭）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: openwrt-dev-mediatek_filogic_mt7986
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  TARGET: mediatek
+  SUBTARGET: filogic
+  PLATFORM: mediatek_filogic_mt7986
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 8G
+
+jobs:
+  build:
+    name: 🏗️ mediatek_filogic_mt7986 (组 ${{ matrix.group }}/${{ matrix.total }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        group: [0, 1, 2, 3, 4, 5, 6, 7]
+        total: [8]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache /usr/local/share/boost \
+                      /usr/local/lib/node_modules /usr/lib/jvm \
+                      /usr/share/swift /usr/share/miniconda /usr/share/rust \
+                      /usr/share/kotlinc /usr/share/gradle-* /opt/az \
+                      /opt/microsoft /usr/local/aws-cli /usr/local/.ghcup \
+                      /etc/mysql /etc/php /usr/local/go /opt/pipx 2>/dev/null || true
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd /snap /var/lib/snapd 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile /mnt/swapfile 2>/dev/null || true
+          if sudo fallocate -l 4G /swapfile 2>/dev/null; then
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null 2>&1 && sudo swapon /swapfile && echo '>>> swap 4G 已启用'
+          fi
+          df -h / | tail -1
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3 || sudo -E apt-get update -qq
+          for i in 1 2 3; do
+            if timeout 1500 sudo -E apt-get install -y --no-install-recommends \
+              ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+              build-essential bzip2 ccache clang cmake cpio curl \
+              device-tree-compiler flex gawk gcc-multilib g++-multilib \
+              genisoimage gettext git gperf haveged help2man intltool \
+              libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev \
+              libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+              libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
+              libssl-dev libtool libxslt1-dev lld llvm lrzsz msmtp ninja-build \
+              p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+              python3-setuptools qemu-utils rsync scons squashfs-tools \
+              subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto \
+              xxd zlib1g-dev; then
+              echo '>>> 依赖安装完成'
+              break
+            fi
+            echo ">>> 第 $i 次安装失败，30 秒后重试"
+            sleep 30
+          done
+
+      - name: 恢复 ccache（跨分组/跨运行共享）
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-openwrt-dev-mediatek_filogic_mt7986-${{ github.run_id }}-g${{ matrix.group }}
+          restore-keys: |
+            ccache-openwrt-dev-mediatek_filogic_mt7986-
+
+      - name: 更新并安装 feeds（含 iStore）
+        run: |
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a && ./scripts/feeds install -a; then
+              echo '>>> feeds 完成'
+              break
+            fi
+            echo ">>> 第 $i 次 feeds 失败，20 秒后重试"
+            rm -rf feeds
+            sleep 20
+            [ "$i" = '3' ] && exit 1
+          done
+
+      - name: 注入 Kwrt/Lede 配方（DTS/Device 定义/补丁，仅改 CI 临时源码树）
+        run: |
+          set -euo pipefail
+          # 平台 diy.sh 可能含 git_clone_path（Kwrt/Lede 移植），必须先定义
+          git_clone_path() {
+            local branch="$1" repo="$2"; shift 2
+            local tmp; tmp="$(mktemp -d)"
+            git clone -q --depth 1 -b "$branch" "$repo" "$tmp/repo"
+            for q in "$@"; do
+              [ "$q" = "mv" ] && continue
+              rm -rf "$q"; mkdir -p "$(dirname "$q")"
+              [ -e "$tmp/repo/$q" ] && cp -a "$tmp/repo/$q" "$q"
+            done
+            rm -rf "$tmp"
+          }
+          export -f git_clone_path
+          P="devices/${PLATFORM}"
+          echo ">>> 配方目录: $P"
+          # 1) common + 平台 diy/ 文件覆盖到源码树（DTS / base-files 等相对路径）
+          for d in devices/common/diy "$P/diy"; do
+            [ -d "$d" ] || continue
+            echo ">>> 覆盖 $d -> 源码树"
+            cp -a "$d/." ./
+          done
+          # 2) 【关键】执行平台 diy.sh：纯文本注入 filogic.mk 的 Device 块 /
+          #    platform.sh / 02_network。没有这一步，Kconfig 里没有 Kwrt 特有机型，
+          #    defconfig 后 total_devs=0 会全部失败。平台 diy.sh 不含 wget/git_clone，
+          #    只做 Python 文本替换，安全。（common/diy.sh 含外部拉取，仍默认不跑）
+          if [ -f "$P/diy.sh" ]; then
+            echo ">>> 执行平台 diy.sh（注入 Device 定义）"
+            bash "$P/diy.sh" || { echo "::error::平台 diy.sh 执行失败"; exit 1; }
+          fi
+          # 3) common + 平台 patches（标准 a/ b/ 格式）
+          for d in devices/common/patches "$P/patches"; do
+            [ -d "$d" ] || continue
+            for p in "$d"/*.patch; do
+              [ -f "$p" ] || continue
+              if patch -p1 --forward --batch < "$p" >/dev/null 2>&1; then
+                echo "  ✔ $p"
+              else
+                echo "  ⚠ $p 未应用（主线已包含或冲突），跳过"
+              fi
+            done
+          done
+          # 4) iStore + 简体中文（树内 vendor，不污染仓库主线源码）
+          if [ -f devices/common/istore-zh.sh ]; then
+            bash devices/common/istore-zh.sh || echo "::warning::istore-zh.sh 有失败项"
+          fi
+          # 5) 可选：common diy.sh（含 wget/git_clone_path 外部拉取，默认关闭）
+          if [ "${{ inputs.full_diy }}" = 'true' ] && [ -f devices/common/diy.sh ]; then
+            echo ">>> 执行 common diy.sh（完整定制）"
+            bash devices/common/diy.sh || echo "::warning::common diy.sh 有失败项，请查看日志"
+          fi
+          cp "$P/.config" dev-recipe.config
+          echo ">>> 配方注入完成（仅影响本次 CI 临时源码树）"
+
+      - name: 通用设置（注入 iStore ≥128M，MT7621 除外；vendor 已由配方处理）
+        uses: ./.github/actions/common-setup
+        with:
+          target: ${{ env.TARGET }}
+          subtarget: ${{ env.SUBTARGET }}
+          istore: 'false'
+
+      - name: 生成 .config（IPK + Argon + 中文 + iStore + 配方机型）
+        run: |
+          set -euo pipefail
+          cp config/seed.config .config
+          {
+            echo "CONFIG_TARGET_${TARGET}=y"
+            [ -n "${SUBTARGET}" ] && echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}=y"
+            echo 'CONFIG_TARGET_MULTI_PROFILE=y'
+            echo 'CONFIG_TARGET_PER_DEVICE_ROOTFS=y'
+            echo 'CONFIG_DEVEL=y'
+            echo 'CONFIG_CCACHE=y'
+            echo '# CONFIG_SIGNED_PACKAGES is not set'
+            echo '# CONFIG_SIGNATURE_CHECK is not set'
+          } >> .config
+          # 并入配方包配置（白名单，避免 Kwrt 全量包拖垮编译）
+          grep -E '^CONFIG_(PACKAGE|LUCI_LANG)_[^=]+=[yn]$' dev-recipe.config >> .config || true
+          # 并入配方机型：保留 Kwrt/Lede 的 CONFIG_TARGET_DEVICE_... 形式。
+          # OpenWrt 25.12 多机型必须用 CONFIG_TARGET_DEVICE_<target>_<sub>_DEVICE_<id>；
+          # 之前的“去掉第一个 DEVICE_”转换会落进单机型 choice，导致回退到 openwrt_one。
+          grep -E '^CONFIG_TARGET_DEVICE_[A-Za-z0-9_-]+_DEVICE_[A-Za-z0-9_-]+=[yn]$' dev-recipe.config > dev-recipe.devices || true
+          cat dev-recipe.devices >> .config
+          # 有 =y 用精选机型；否则 ALL_PROFILES + 配方 =n 排除
+          grep -q '=y$' dev-recipe.devices || echo 'CONFIG_TARGET_ALL_PROFILES=y' >> .config
+          make defconfig
+          # 收集 defconfig 展开后的全部 y 机型，按取模切片到本组
+          mapfile -t ALL_DEVS < <(grep -E '^CONFIG_TARGET(_DEVICE)?_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+_DEVICE_[A-Za-z0-9_-]+=y$' .config | sort)
+          total_devs=${#ALL_DEVS[@]}
+          [ "$total_devs" -gt 0 ] || { echo "::error::没有可用机型（target=${TARGET} subtarget=${SUBTARGET}）"; exit 1; }
+          sed -i -E 's|^(CONFIG_TARGET(_DEVICE)?_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+_DEVICE_[A-Za-z0-9_-]+)=y$|# \1 is not set|' .config
+          i=0
+          for d in "${ALL_DEVS[@]}"; do
+            if [ $((i % ${{ matrix.total }})) -eq "${{ matrix.group }}" ]; then
+              echo "$d" >> .config
+            fi
+            i=$((i+1))
+          done
+          make defconfig
+          # istore-zh.sh 已禁用独立 luci-i18n-* 包生成；这里在最终 defconfig 后
+          # 兜底关闭配方可能带入的 luci-i18n-*-zh-cn，避免 defconfig 按
+          # CONFIG_LUCI_LANG_zh_Hans=y 把它们重新选回来（run 46601375690）。
+          sed -i -E 's|^CONFIG_PACKAGE_luci-i18n-([A-Za-z0-9_-]+)-zh-cn=y$|# CONFIG_PACKAGE_luci-i18n-\1-zh-cn is not set|' .config
+          sel=$(grep -cE '^CONFIG_TARGET(_DEVICE)?_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+_DEVICE_[A-Za-z0-9_-]+=y$' .config || true)
+          echo ">>> 本组机型: ${sel:-0} / ${total_devs}（组 ${{ matrix.group }}/${{ matrix.total }}）"
+          [ "${sel:-0}" -gt 0 ] || { echo '::warning::本组无机型，跳过编译'; echo 'EMPTY=1' >> "$GITHUB_ENV"; exit 0; }
+          grep -q '^CONFIG_PACKAGE_luci=y' .config || echo "::warning::LuCI 未启用"
+          # WiFi 校验：wifi-scripts 必须进 rootfs，wpad 由设备 profile 带入；不写死驱动名
+          if [ "$TARGET" = "mediatek" ]; then
+            grep -q '^CONFIG_PACKAGE_wifi-scripts=y$' .config \
+              || { echo "::error::wifi-scripts 未进 rootfs，刷机后网络页没有无线"; exit 1; }
+            grep -qE '^CONFIG_PACKAGE_wpad-[a-z0-9-]+=y$' .config \
+              || { echo "::error::wpad 未选中，MT798x 无法起 AP"; exit 1; }
+            echo "✔ MT798x WiFi：wifi-scripts + wpad 已就绪，驱动跟随设备 profile"
+          fi
+          echo "目标: $TARGET ${SUBTARGET:-（无 subtarget）} | 配方: ${PLATFORM}"
+
+      - name: 下载源码包
+        if: env.EMPTY != '1'
+        run: |
+          for i in 1 2 3; do
+            if make -j8 download < /dev/null; then echo '>>> 下载完成'; break; fi
+            echo ">>> 第 $i 次下载有失败项，重试"
+            sleep 15
+          done
+          make -j1 download < /dev/null 2>&1 | tail -20 || true
+
+      - name: 编译固件
+        if: env.EMPTY != '1'
+        run: |
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS=1 CCACHE_NOHASHDIR=1
+          mkdir -p "$CCACHE_DIR"
+          ccache -z 2>/dev/null || true
+          set -o pipefail
+          if make -j"$(nproc)" 2>&1 | tee build.log; then
+            echo '>>> 编译成功'
+          else
+            echo '::warning::并行编译失败，单线程 V=s 复现真实错误'
+            make -j1 V=s 2>&1 | tee -a error.log || true
+            tail -150 error.log || true
+            exit 1
+          fi
+          ccache -s 2>/dev/null || true
+
+      - name: 上传编译日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-dev-mediatek_filogic_mt7986-g${{ matrix.group }}
+          path: |
+            build.log
+            error.log
+            .config
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: 收集产物
+        if: env.EMPTY != '1'
+        run: |
+          set -euo pipefail
+          d="bin/targets/$TARGET"
+          [ -n "$SUBTARGET" ] && d="$d/$SUBTARGET"
+          mkdir -p out
+          if [ -d "$d" ]; then
+            find "$d" -maxdepth 1 -type f \
+              \( -name '*.bin' -o -name '*.itb' -o -name '*.img' -o -name '*.img.gz' \
+                 -o -name '*.vmdk' -o -name '*.qcow2' -o -name '*.ubi' -o -name '*.trx' \
+                 -o -name '*.tar.gz' -o -name '*.squashfs' -o -name '*.efi' \
+                 -o -name 'sha256sums' -o -name 'profiles.json' -o -name '*.buildinfo' \) \
+              -exec cp -f {} out/ \; 2>/dev/null || true
+          fi
+          # 不发布 openwrt_one 机型（主线通用回退产物），即使编译误选也剔除
+          find out -maxdepth 1 -type f \( -name '*openwrt_one*' -o -name '*openwrt-one*' \) -print -delete 2>/dev/null || true
+          n=$(ls out 2>/dev/null | wc -l)
+          echo "产物文件: $n 个"
+          [ "$n" -gt 0 ] || { echo "::error::$d 下没有产物"; exit 1; }
+          (cd out && sha256sum ./* > sha256sums.txt)
+
+      - name: 上传产物
+        if: env.EMPTY != '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-dev-mediatek_filogic_mt7986-g${{ matrix.group }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: warn
+
+  release:
+    name: 📦 汇总发布 Release
+    needs: build
+    if: ${{ github.event_name == 'schedule' || inputs.make_release != false }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 下载全部分组产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: images-dev-mediatek_filogic_mt7986-g*
+          path: out/
+          merge-multiple: true
+
+      - name: 生成汇总校验并发布（同一 tag 只发布一次）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          # Release 二次兜底：artifact 中残留的 openwrt_one 一律不上传
+          find out -maxdepth 1 -type f \( -name '*openwrt_one*' -o -name '*openwrt-one*' \) -print -delete 2>/dev/null || true
+          n=$(find out -type f 2>/dev/null | wc -l)
+          echo "汇总产物: $n 个文件"
+          [ "$n" -gt 0 ] || { echo "::error::没有可发布的产物"; exit 1; }
+          (cd out && sha256sum ./* > sha256sums-all.txt)
+          TAG="openwrt-dev-mediatek_filogic_mt7986-$(TZ=Asia/Shanghai date +%Y%m%d)"
+          cat > notes.md <<'EOF'
+          Kwrt/Lede 移植机型：mediatek_filogic_mt7986（target: mediatek / filogic）
+
+          - 基线源码：s9xxx/openwrt-build 主线（Kwrt/lede 配方注入）
+          - 机型来源：tvliving/Kwrt、lede
+          - 包管理：IPK（USE_APK=n）
+          - 界面：LuCI + luci-theme-argon + 简体中文（luci.main.lang=zh_cn）
+          - 软件市场：iStore；闪存 <128M 的机型（MT7621 等）不集成
+          - 配方注入：平台 diy.sh（Device 定义）+ DTS/补丁；common diy.sh 可选(full_diy)
+           - 编译：8 组并行 + ccache 跨运行共享
+          - 定时：北京时间周三错峰轮询编译
+          - 运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EOF
+          # 发布前随机错峰 0~180s，避免多 workflow 同时打爆 API 限流
+          sleep $(( RANDOM % 180 ))
+          for i in $(seq 1 20); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "Kwrt/Lede mediatek_filogic_mt7986 ($(TZ=Asia/Shanghai date +%Y-%m-%d))" --notes-file notes.md >/dev/null 2>&1 || true
+              break
+            fi
+            if gh release create "$TAG" --title "Kwrt/Lede mediatek_filogic_mt7986 ($(TZ=Asia/Shanghai date +%Y-%m-%d))" --notes-file notes.md >/dev/null 2>&1; then
+              break
+            fi
+            echo "Release 就绪失败(第 $i 次)，60s 后重试"
+            sleep 60
+          done
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo '::error::Release 创建失败（API 限流或权限不足）'
+            exit 1
+          fi
+          for i in $(seq 1 40); do
+            if gh release upload "$TAG" out/* --clobber >/dev/null 2>&1; then
+              echo ">>> 已发布/更新: $TAG"
+              exit 0
+            fi
+            if [ "$i" -ge 4 ]; then sleep 120; else sleep 30; fi
+          done
+          echo '::error::Release 上传失败，产物已保留在 Actions artifact'
+          exit 1

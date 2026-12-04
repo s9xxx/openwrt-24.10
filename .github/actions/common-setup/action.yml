@@ -48,6 +48,25 @@ runs:
           && echo "✔ 简体中文语言包（zh_Hans）" \
           || echo "::warning::config/seed.config 未启用中文"
 
+        # ---- 1.5) vendor luci-theme-argon（24.10 专用分支，官方源无此包）----
+        # seed.config 里写了 CONFIG_PACKAGE_luci-theme-argon=y，但 argon 是第三方主题，
+        # 官方 feeds 里没有；必须把包源码 clone 到 package/ 下，defconfig 才能选中并编进固件。
+        if [ ! -d package/luci-theme-argon ]; then
+          echo ">>> clone luci-theme-argon (openwrt-24.10 分支)"
+          git clone --depth 1 --branch openwrt-24.10 \
+            https://github.com/sbwml/luci-theme-argon.git package/luci-theme-argon \
+            || git clone --depth 1 https://github.com/sbwml/luci-theme-argon.git package/luci-theme-argon \
+            || echo "::warning::argon 主题 clone 失败，固件将用默认主题"
+        fi
+        if [ -d package/luci-theme-argon ]; then
+          # 该仓库 clone 后主题在子目录 luci-theme-argon/ 下，需要把 Makefile 提到包根
+          if [ -f package/luci-theme-argon/luci-theme-argon/Makefile ] \
+             && [ ! -f package/luci-theme-argon/Makefile ]; then
+            cp -a package/luci-theme-argon/luci-theme-argon/. package/luci-theme-argon/
+          fi
+          echo "✔ luci-theme-argon 已 vendor 到 package/"
+        fi
+
         # ---- 2) 移除全局 iStore 符号：改由「按机型 >=128M 注入」，避免小闪存机型被撑爆 ----
         for f in config/seed.config devices/*/.config; do
           [ -f "$f" ] || continue
