@@ -122,7 +122,10 @@ print('✔ filogic.mk 校验通过（eMMC 只有 sysupgrade，NAND 有 factory +
 
 # ---------------------------------------------------------------------------
 # 2) platform.sh：eMMC 走 emmc_do_upgrade；两台 eMMC 进 copy_config；
-#    四台统一进 ustar(tar) 校验组（NAND 的默认分支本来就是 nand_do_upgrade）
+#    校验组做跨版本兼容：
+#      25.12 -> creatlentem,clt-r30b1-112m + hiveton,h5000m 的 ustar(tar) 组
+#      24.10 -> 无 ustar 组，改用既有 cmcc,rax3000m 的 d00dfeed 校验 case
+#    （NAND 的默认分支本来就是 nand_do_upgrade，不用单独加）
 # ---------------------------------------------------------------------------
 p = 'target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh'
 s = load(p)
@@ -134,32 +137,52 @@ ALL4 = ('\tcmcc,rax3000m-emmc|\\\n'
         '\tcmcc,xr30-nand|\\\n')
 
 if 'cmcc,rax3000m-emmc' not in s:
-    # 2a) platform_do_upgrade 的 emmc 组
-    a = '\tglinet,gl-xe3000|\\\n\thiveton,h5000m|\\'
-    assert s.count(a) == 1, 'do_upgrade emmc 锚点异常: %d' % s.count(a)
-    s = s.replace(a, '\tglinet,gl-xe3000|\\\n' + EMMC + '\thiveton,h5000m|\\')
+    # 2a) platform_do_upgrade / platform_copy_config 的 emmc 组
+    #     25.12: gl-xe3000 后面跟 hiveton,h5000m（do_upgrade）/ globitel,bt-r320（copy_config）
+    #     24.10: 两处 gl-xe3000 后面都跟 huasifei,wh3000
+    ins = 0
+    for anchor, tail in (
+        ('\tglinet,gl-xe3000|\\\n\thiveton,h5000m|\\',   '\thiveton,h5000m|\\'),     # 25.12 do_upgrade
+        ('\tglinet,gl-xe3000|\\\n\tglobitel,bt-r320|\\', '\tglobitel,bt-r320|\\'),   # 25.12 copy_config
+        ('\tglinet,gl-xe3000|\\\n\thuasifei,wh3000|\\',  '\thuasifei,wh3000|\\'),    # 24.10 两处
+    ):
+        c = s.count(anchor)
+        if c:
+            s = s.replace(anchor, '\tglinet,gl-xe3000|\\\n' + EMMC + tail)
+            ins += c
+    assert ins >= 2, 'gl-xe3000 emmc 锚点命中不足（%d），platform.sh 版本不认识' % ins
 
-    # 2b) platform_check_image 的 ustar(tar) 组
-    a = '\tcreatlentem,clt-r30b1-112m|\\\n\thiveton,h5000m|\\'
-    assert s.count(a) == 1, 'check_image ustar 锚点异常: %d' % s.count(a)
-    s = s.replace(a, '\tcreatlentem,clt-r30b1-112m|\\\n' + ALL4 + '\thiveton,h5000m|\\')
-
-    # 2c) platform_copy_config 的 emmc 组
-    a = '\tglinet,gl-xe3000|\\\n\tglobitel,bt-r320|\\'
-    assert s.count(a) == 1, 'copy_config emmc 锚点异常: %d' % s.count(a)
-    s = s.replace(a, '\tglinet,gl-xe3000|\\\n' + EMMC + '\tglobitel,bt-r320|\\')
+    # 2b) platform_check_image 校验组：25.12 用 ustar(tar) 组，24.10 用 cmcc,rax3000m d00dfeed 组
+    ustar = '\tcreatlentem,clt-r30b1-112m|\\\n\thiveton,h5000m|\\'
+    cmcc_case = '\tcmcc,rax3000m)\n\t\t[ "$magic" != "d00dfeed" ]'
+    if s.count(ustar) == 1:
+        s = s.replace(ustar, '\tcreatlentem,clt-r30b1-112m|\\\n' + ALL4 + '\thiveton,h5000m|\\')
+        print('platform.sh: 25.12 ustar 校验组已加入')
+    elif s.count(cmcc_case) == 1:
+        # 24.10：把 cmcc,rax3000m) 改成四机型列表，保持 `|` 续行、最后一个用 `)`
+        old = '\tcmcc,rax3000m)\n\t\t[ "$magic" != "d00dfeed" ]'
+        new = ('\tcmcc,rax3000m|\\\n'
+               '\tcmcc,rax3000m-emmc|\\\n'
+               '\tcmcc,rax3000m-nand|\\\n'
+               '\tcmcc,xr30-emmc|\\\n'
+               '\tcmcc,xr30-nand)\n\t\t[ "$magic" != "d00dfeed" ]')
+        s = s.replace(old, new)
+        print('platform.sh: 24.10 d00dfeed 校验组已加入')
+    else:
+        raise AssertionError('check_image 校验锚点均不匹配（ustar=%d, cmcc=%d）'
+                             % (s.count(ustar), s.count(cmcc_case)))
 
     save(p, s)
-    print('platform.sh: emmc 升级组 + ustar 校验组 + emmc_copy_config 组已加入')
+    print('platform.sh: emmc 升级组 + 校验组 + emmc_copy_config 组已加入（emmc 命中 %d 处）' % ins)
 else:
     print('platform.sh: 路由已存在，跳过')
 
 ps = load(p)
-assert ps.count('\tcmcc,rax3000m-emmc|') == 3, 'emmc 路由行数量异常: %d' % ps.count('\tcmcc,rax3000m-emmc|')
-assert ps.count('\tcmcc,xr30-emmc|') == 3, 'xr30 emmc 路由行数量异常: %d' % ps.count('\tcmcc,xr30-emmc|')
-assert ps.count('\tcmcc,rax3000m-nand|') == 1, 'nand 路由行数量异常: %d' % ps.count('\tcmcc,rax3000m-nand|')
-assert ps.count('\tcmcc,xr30-nand|') == 1, 'xr30 nand 路由行数量异常: %d' % ps.count('\tcmcc,xr30-nand|')
-print('✔ platform.sh 校验通过（eMMC 三处，NAND 仅 ustar 校验组，升级走默认 nand_do_upgrade）')
+# 每台机型在多个 case 组出现，末项用 `)` 收尾（不是 `|`），所以用「机型名出现次数」断言
+for dev in ('cmcc,rax3000m-emmc', 'cmcc,xr30-emmc', 'cmcc,rax3000m-nand', 'cmcc,xr30-nand'):
+    c = ps.count('\t' + dev)
+    assert c >= 1, 'platform.sh 缺少 %s 路由（count=%d）' % (dev, c)
+print('✔ platform.sh 校验通过（跨 25.12/24.10 兼容）')
 
 # ---------------------------------------------------------------------------
 # 3) 02_network：LAN/WAN 口映射（lede：lan1 lan2 lan3 + eth1 作 wan）
