@@ -178,34 +178,41 @@ p = 'target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh'
 s = load(p)
 
 if 'imou,lc-hx3001' not in s:
+    # 25.12 锚点；24.10 的 platform.sh 机型列表不同，锚点不存在时跳过（机型本身仍可编译）
     a = '\thuasifei,wh3000r-nand|\\\n\tjiorouter,ax6000-jidu6101|\\'
-    assert s.count(a) == 1, 'platform.sh UBI 组锚点异常: %d' % s.count(a)
     ins = ('\timou,lc-hx3001|\\\n'
            '\ttenda,be12-pro|\\\n'
            '\ttplink,wma301|\\\n'
            '\ttplink,wma301-stock|\\\n'
            '\ttplink,wma301_2.1|\\\n')
-    s = s.replace(a, '\thuasifei,wh3000r-nand|\\\n' + ins + '\tjiorouter,ax6000-jidu6101|\\')
+    if s.count(a) == 1:
+        s = s.replace(a, '\thuasifei,wh3000r-nand|\\\n' + ins + '\tjiorouter,ax6000-jidu6101|\\')
+    else:
+        print('::warning::lede_gap UBI 组锚点不存在（24.10 结构差异），跳过')
 
     a = '\ttplink,tl-xtr8488|\\\n\twavlink,wl-wnt100x3-ubootmod|\\'
-    # 该列表在 platform_do_upgrade 的 fit 组和 platform_check_image 的 fit 校验组各出现一次，两处都要加
-    assert s.count(a) == 2, 'platform.sh fit 组锚点异常: %d' % s.count(a)
-    s = s.replace(a, '\ttplink,tl-xtr8488|\\\n\ttplink,wma301-ubootmod|\\\n\twavlink,wl-wnt100x3-ubootmod|\\')
+    # 该列表在 25.12 的 fit_do_upgrade / fit_check_image 各出现一次，两处都要加
+    if s.count(a) == 2:
+        s = s.replace(a, '\ttplink,tl-xtr8488|\\\n\ttplink,wma301-ubootmod|\\\n\twavlink,wl-wnt100x3-ubootmod|\\')
+    else:
+        print('::warning::lede_gap fit 组锚点不存在（24.10 结构差异），跳过')
 
     # tar（ustar）镜像校验组：不加的话 platform_check_image 会拒绝 tar 包
     a = ('\tcreatlentem,clt-r30b1|\\\n'
          '\tcreatlentem,clt-r30b1-112m|\\\n'
          '\thiveton,h5000m|\\')
-    assert s.count(a) == 1, 'platform.sh ustar 校验组锚点异常: %d' % s.count(a)
-    s = s.replace(a, a + '\n'
-                     '\timou,lc-hx3001|\\\n'
-                     '\ttenda,be12-pro|\\\n'
-                     '\ttplink,wma301|\\\n'
-                     '\ttplink,wma301-stock|\\\n'
-                     '\ttplink,wma301_2.1|\\')
+    if s.count(a) == 1:
+        s = s.replace(a, a + '\n'
+                         '\timou,lc-hx3001|\\\n'
+                         '\ttenda,be12-pro|\\\n'
+                         '\ttplink,wma301|\\\n'
+                         '\ttplink,wma301-stock|\\\n'
+                         '\ttplink,wma301_2.1|\\')
+    else:
+        print('::warning::lede_gap ustar 校验组锚点不存在（24.10 结构差异），跳过')
 
     save(p, s)
-    print('platform.sh: UBI 组 + fit 组已加入')
+    print('platform.sh: UBI 组 + fit 组处理完成（跳过项为 24.10 结构差异）')
 else:
     print('platform.sh: 机型已存在，跳过')
 
@@ -218,33 +225,39 @@ s = load(p)
 if 'imou,lc-hx3001' not in s:
     # 3a) imou,lc-hx3001 与 imou,hx21 同组（lan1-3 + eth1）
     a = '\timou,hx21|\\\n'
-    assert s.count(a) == 1, '02_network imou,hx21 锚点异常: %d' % s.count(a)
-    s = s.replace(a, '\timou,lc-hx3001|\\\n' + a)
+    if s.count(a) == 1:
+        s = s.replace(a, '\timou,lc-hx3001|\\\n' + a)
+    else:
+        print('::warning::lede_gap 02_network imou,hx21 锚点不存在（24.10），跳过')
 
     # 3b) tenda / wma301 单独 case，必须插在 setup_interfaces 的 `*)` 默认分支之前
     #     （shell case 顺序匹配，放 *) 之后永远不会命中）
     a = ('\t*)\n'
          '\t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" wan\n')
-    assert s.count(a) == 1, '02_network 默认 case 锚点异常: %d' % s.count(a)
-    block = ('\ttenda,be12-pro)\n'
-             '\t\tucidef_set_interfaces_lan_wan "lan3 lan4 lan5 eth1" eth2\n'
-             '\t\t;;\n'
-             '\ttplink,wma301*)\n'
-             '\t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan\n'
-             '\t\t;;\n')
-    s = s.replace(a, block + a)
+    if s.count(a) == 1:
+        block = ('\ttenda,be12-pro)\n'
+                 '\t\tucidef_set_interfaces_lan_wan "lan3 lan4 lan5 eth1" eth2\n'
+                 '\t\t;;\n'
+                 '\ttplink,wma301*)\n'
+                 '\t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan\n'
+                 '\t\t;;\n')
+        s = s.replace(a, block + a)
+    else:
+        print('::warning::lede_gap 02_network 默认 case 锚点不存在，跳过')
 
     # 3c) imou MAC：factory 取自 u-boot-env，wan = lan + 2（与 lede 一致）
     a = '\tqihoo,360t7)\n\t\tlan_mac=$(mtd_get_mac_ascii factory lanMac)'
-    assert s.count(a) == 1, '02_network MAC 段锚点异常: %d' % s.count(a)
-    s = s.replace(a, '\timou,lc-hx3001)\n'
-                     '\t\tlan_mac=$(mtd_get_mac_ascii u-boot-env mac)\n'
-                     '\t\twan_mac=$(macaddr_add "$lan_mac" 2)\n'
-                     '\t\tlabel_mac=$lan_mac\n'
-                     '\t\t;;\n' + a)
+    if s.count(a) == 1:
+        s = s.replace(a, '\timou,lc-hx3001)\n'
+                         '\t\tlan_mac=$(mtd_get_mac_ascii u-boot-env mac)\n'
+                         '\t\twan_mac=$(macaddr_add "$lan_mac" 2)\n'
+                         '\t\tlabel_mac=$lan_mac\n'
+                         '\t\t;;\n' + a)
+    else:
+        print('::warning::lede_gap 02_network MAC 段锚点不存在（24.10），跳过')
 
     save(p, s)
-    print('02_network: 接口映射 + MAC 规则已加入')
+    print('02_network: 接口映射 + MAC 规则处理完成（跳过项为 24.10 结构差异）')
 else:
     print('02_network: 机型已存在，跳过')
 

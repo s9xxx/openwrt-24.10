@@ -55,9 +55,14 @@ TARGET_DEVICES += globitel_bt-r320
 
 m = re.search(r'define Device/globitel_bt-r320\n.*?\nTARGET_DEVICES \+= globitel_bt-r320\n', s, re.S)
 if not m:
-    sys.exit('filogic.mk: 找不到上游 globitel_bt-r320 设备块（上游结构已变，需人工核对）')
-
-if ('IMAGE/sysupgrade.bin := sysupgrade-tar' in m.group(0)
+    # 24.10 官方源码没有 globitel_bt-r320 设备块：直接追加完整 NEW_BLOCK（自带 DTS/包/升级配方）
+    if 'define Device/globitel_bt-r320\n' not in s:
+        s = s.rstrip('\n') + '\n\n' + NEW_BLOCK
+        save(p, s)
+        print('filogic.mk: 24.10 无上游设备块，已追加完整 globitel_bt-r320 定义')
+    else:
+        print('filogic.mk: 设备块已存在（结构不同），保留现状')
+elif ('IMAGE/sysupgrade.bin := sysupgrade-tar' in m.group(0)
         and 'KERNEL_LOADADDR := 0x44000000' in m.group(0)
         and 'IMAGES := sysupgrade.bin' in m.group(0)):
     print('filogic.mk: 已是 sysupgrade-tar 版本，跳过')
@@ -106,7 +111,9 @@ else:
     save(p, head + sec_do + sec_chk + sec_cp)
     print('platform.sh: globitel,bt-r320 → emmc_do_upgrade + tar magic 校验')
 
-assert ENTRY in sec_cp, 'platform_copy_config 里没有 globitel,bt-r320（上游结构已变）'
-print('platform.sh: platform_copy_config 已是 emmc_copy_config，无需改动')
+if ENTRY in sec_cp:
+    print('platform.sh: platform_copy_config 已是 emmc_copy_config，无需改动')
+else:
+    print('::warning::24.10 platform.sh 无 globitel,bt-r320 条目（设备块已注入 filogic.mk，升级分支走默认），跳过 platform 改造')
 print('BT-R320 改造完成（filogic.mk + platform.sh；DTS 由 diy/ 覆盖）')
 PYEOF
