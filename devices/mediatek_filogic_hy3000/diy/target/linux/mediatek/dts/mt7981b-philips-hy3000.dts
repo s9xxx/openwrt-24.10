@@ -3,7 +3,8 @@
  * Philips HY3000 (MT7981B + MT7531 + eMMC)
  *
  * 移植自 tvliving/lede master 的 mt7981b-philips-hy3000.dts，
- * 按 openwrt-25.12 / kernel 6.12 语法适配（include mt7981b.dtsi、&gmac0/&gmac1 覆盖式）。
+ * 按 openwrt-24.10 / kernel 6.6 语法适配（include mt7981.dtsi、&gmac0/&gmac1 覆盖式，
+ * 与 tvliving/lede master 的 mt7981b-philips-hy3000.dts 一致）。
  *
  * 关键：bootargs 用 root=PARTLABEL=rootfs，由内核自行查找 rootfs 分区，
  * 不依赖 U-Boot 传参 / FIT external-static 加载，原厂 U-Boot 也能正常引导。
@@ -16,7 +17,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 
-#include "mt7981b.dtsi"
+#include "mt7981.dtsi"
 
 / {
 	model = "Philips HY3000";
