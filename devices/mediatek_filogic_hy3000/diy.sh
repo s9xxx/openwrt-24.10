@@ -55,9 +55,11 @@ else:
 p = 'target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh'
 s = load(p)
 if 'philips,hy3000' not in s:
-    a = '\tairpi,ap3000m|\\\n'
-    n = s.count(a)
-    assert n == 2, 'platform.sh airpi,ap3000m 锚点数量异常: %d（上游结构已变，需人工核对）' % n
+    # eMMC 组锚点：25.12 是 airpi,ap3000m；24.10 是 huasifei,wh3000，均出现两次
+    anchors = ('\tairpi,ap3000m|\\\n', '\thuasifei,wh3000|\\\n')
+    counts = tuple(s.count(x) for x in anchors)
+    a = next((x for x, c in zip(anchors, counts) if c == 2), None)
+    assert a is not None, 'platform.sh eMMC 锚点均不匹配（airpi=%d, huasifei=%d）' % counts
     s = s.replace(a, a + '\tphilips,hy3000|\\\n')
     save(p, s)
     print('platform.sh: 已加入 emmc_do_upgrade / emmc_copy_config 两组')
@@ -72,16 +74,31 @@ s = load(p)
 
 if 'philips,hy3000' not in s:
     # 3a) lan1 lan2 lan3 + wan（MT7531 三个 LAN 口）
-    a = '''\trouterich,ax3000|\\
+    # 25.12 与 24.10 的 lan/wan 组成员不同，按整段锚点匹配后整段前插
+    a25 = '''\trouterich,ax3000|\\
 \trouterich,ax3000-ubootmod|\\
 \trouterich,be7200|\\
 \ttenbay,wr3000k|\\
 \tteralink,tl3020-256mb)
 \t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan
 '''
-    assert s.count(a) == 1, '02_network lan/wan 组锚点数量异常: %d' % s.count(a)
-    s = s.replace(a, a.replace('\trouterich,ax3000|\\\n',
-                               '\tphilips,hy3000|\\\n\trouterich,ax3000|\\\n', 1))
+    a24 = '''\tasus,rt-ax52|\\
+\tasus,rt-ax59u|\\
+\tcetron,ct3003|\\
+\tcmcc,a10-stock|\\
+\tcmcc,a10-ubootmod|\\
+\tconfiabits,mt7981|\\
+\tcudy,wr3000-v1|\\
+\tjcg,q30-pro|\\
+\tkeenetic,kn-3811|\\
+\tqihoo,360t7|\\
+\trouterich,ax3000|\\
+\trouterich,ax3000-ubootmod)
+\t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan
+'''
+    anchor = next((x for x in (a25, a24) if s.count(x) == 1), None)
+    assert anchor is not None, '02_network lan/wan 组锚点均不匹配（25.12=%d, 24.10=%d）' % (s.count(a25), s.count(a24))
+    s = s.replace(anchor, '\tphilips,hy3000|\\\n' + anchor, 1)
 
     # 3b) MAC：factory 分区 0x74 为 LAN，WAN = LAN + 1（与 lede 一致）
     a = '''\tqihoo,360t7)
