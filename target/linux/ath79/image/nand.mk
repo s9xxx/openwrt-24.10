@@ -1,4 +1,4 @@
-define Build/dongwon-header
+﻿define Build/dongwon-header
 	head -c 4 $@ > $@.tmp
 	head -c 8 /dev/zero >> $@.tmp
 	tail -c +9 $@ >> $@.tmp
@@ -315,7 +315,10 @@ define Device/meraki_mr18
   LOADER_TYPE := bin
   LZMA_TEXT_START := 0x82800000
   KERNEL := kernel-bin | append-dtb | lzma | loader-kernel | meraki-header MR18
-  KERNEL_INITRAMFS := $$(KERNEL)
+  # 24.10 预装 LuCI/Argon/中文后 initramfs 超过 MR18 的 8MB 上限，
+  # mkmerakifw 会报 "is too big - max size: 0x007FFC00" 并让整轮 world 失败；
+  # 只保留 sysupgrade 镜像，禁用该机型的 initramfs 镜像。
+  KERNEL_INITRAMFS :=
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
   SUPPORTED_DEVICES += mr18
 endef
