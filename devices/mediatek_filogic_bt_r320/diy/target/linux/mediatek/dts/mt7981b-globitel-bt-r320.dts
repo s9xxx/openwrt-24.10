@@ -3,7 +3,7 @@
  * Globitel BT-R320 (MT7981B + MT7531AE + eMMC)
  *
  * 基线上游 openwrt-25.12 的 mt7981b-globitel-bt-r320.dts（内核 6.12，SoC dtsi 名为
- * mt7981b.dtsi，eMMC 分区用 gpt-partitions / partname 写法），只改三处：
+ * mt7981.dtsi，eMMC 分区用 gpt-partitions / partname 写法），只改三处：
  *   1) chosen：去掉上游的 bootargs-override="root=/dev/fit0" 与 rootdisk，
  *      改成 root=PARTLABEL=rootfs —— 原厂/老 U-Boot 不会把 root 指到 FIT，
  *      必须让内核自己按 eMMC 分区名找根分区（配合 sysupgrade-tar + emmc_do_upgrade）。
@@ -13,7 +13,7 @@
  * 其余（MDIO 上 mt7531 复位脚 pio39、lan1/2/3 + wan、factory 分区里的
  * eeprom@0 与 MAC 0x24/0x2a）沿用上游，不做改动。
  *
- * 注意：#include 必须写 mt7981b.dtsi —— 25.12 的内核 6.12 只有 mt7981b.dtsi，
+ * 注意：#include 必须写 mt7981.dtsi —— 25.12 的内核 6.12 只有 mt7981.dtsi，
  * 没有 mt7981.dtsi（lede 的 files-6.18 才有 mt7981.dtsi），写错会 dtb 编译直接失败。
  */
 
@@ -23,7 +23,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 
-#include "mt7981b.dtsi"
+#include "mt7981.dtsi"
 
 / {
 	model = "Globitel BT-R320";

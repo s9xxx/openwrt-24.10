@@ -4,8 +4,8 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 
-// 25.12 适配：lede 的 mt7981.dtsi 在 25.12 内核中更名为 mt7981b.dtsi
-#include "mt7981b.dtsi"
+// 25.12 适配：lede 的 mt7981.dtsi 在 25.12 内核中更名为 mt7981.dtsi
+#include "mt7981.dtsi"
 
 / {
 	model = "IMOU LC-HX3001";

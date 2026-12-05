@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 
 /dts-v1/;
-#include "mt7981b-cmcc-rax3000m-lede.dts"  /* 25.12 适配版 base（mt7981b.dtsi + memory device_type）*/
+#include "mt7981b-cmcc-rax3000m-lede.dts"  /* 25.12 适配版 base（mt7981.dtsi + memory device_type）*/
 
 / {
 	model = "CMCC RAX3000M (NAND version)";

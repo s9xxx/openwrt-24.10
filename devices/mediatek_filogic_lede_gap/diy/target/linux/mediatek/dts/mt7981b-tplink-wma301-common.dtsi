@@ -5,8 +5,8 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 
-// 25.12 适配：mt7981.dtsi 在 25.12 内核中更名为 mt7981b.dtsi
-#include "mt7981b.dtsi"
+// 25.12 适配：mt7981.dtsi 在 25.12 内核中更名为 mt7981.dtsi
+#include "mt7981.dtsi"
 
 / {
 	aliases {
