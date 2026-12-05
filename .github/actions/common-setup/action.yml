@@ -88,13 +88,13 @@ runs:
         # ---- 3.5) 全仓库界面中文化：首页 / NetworkGuide / iStore ----
         if [ -f devices/common/luci-zh-ui.sh ]; then
           echo ">>> 应用全仓库中文化（首页 / NetworkGuide / iStore）"
-          bash devices/common/luci-zh-ui.sh
+          bash devices/common/luci-zh-ui.sh || echo "::warning::luci-zh-ui.sh 返回 $?，中文化步骤未完全成功但继续"
         fi
 
         # ---- 4) vendor iStore + 强制中文默认语言（配方已 vendor 过时跳过）----
         if [ "$ENABLE_ISTORE" = 'true' ] && [ -f devices/common/istore-zh.sh ]; then
           echo ">>> vendor iStore + 强制中文 zh-cn"
-          bash devices/common/istore-zh.sh
+          bash devices/common/istore-zh.sh || echo "::warning::istore-zh.sh 返回 $?，iStore 注入未完全成功但继续"
         elif [ "$ENABLE_ISTORE" != 'true' ]; then
           echo ">>> iStore vendor=false（配方已处理），跳过"
         fi
