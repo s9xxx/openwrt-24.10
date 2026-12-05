@@ -39,7 +39,7 @@ fi
 
 # ── 2. 树内 vendor iStore（只装软件中心，首页用标准 LuCI 概览）──────
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp" 2>/dev/null || true' EXIT
 git clone -q --depth 1 --filter=blob:none --sparse \
   https://github.com/kiddin9/op-packages.git "$tmp/repo"
 git -C "$tmp/repo" sparse-checkout set \
@@ -69,3 +69,4 @@ exit 0
 UCIDEFAULT
 chmod +x files/etc/uci-defaults/zzz-zh-cn
 echo "✔ 已加入默认中文 uci-defaults：files/etc/uci-defaults/zzz-zh-cn"
+exit 0
