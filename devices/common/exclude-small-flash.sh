@@ -43,7 +43,8 @@ MKS=""
 if [ -n "$SUBTARGET" ] && [ -f "target/linux/$TARGET/image/$SUBTARGET.mk" ]; then
   MKS="target/linux/$TARGET/image/$SUBTARGET.mk"
 else
-  MKS="$(ls target/linux/$TARGET/image/*.mk 2>/dev/null | tr '\n' ' ')"
+  # 用 find 代替 ls：ls 无匹配返回 2，在 set -euo pipefail 下会让赋值语句失败并中断整个步骤
+  MKS="$(find target/linux/$TARGET/image -maxdepth 1 -type f -name '*.mk' 2>/dev/null | tr '\n' ' ' || true)"
 fi
 [ -n "$MKS" ] || { echo "::warning::未找到 target/linux/$TARGET/image/*.mk，跳过小闪存排除"; exit 0; }
 
