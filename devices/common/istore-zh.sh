@@ -68,6 +68,6 @@ uci -q commit luci
 exit 0
 UCIDEFAULT
 chmod +x files/etc/uci-defaults/zzz-zh-cn
-rm -rf "$tmp" 2>/dev/null || true
+# tmp 临时目录交给 runner 回收，不做 rm（避免异常退出码）
 echo "✔ 已加入默认中文 uci-defaults：files/etc/uci-defaults/zzz-zh-cn"
 exit 0
