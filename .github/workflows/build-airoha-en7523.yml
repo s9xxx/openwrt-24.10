@@ -146,6 +146,10 @@ jobs:
             i=$((i+1))
           done < <(grep '^CONFIG_TARGET_DEVICE_.*=y$' .config | sort)
           make defconfig
+          # 内核 6.6.159 新增 PWM_AIROHA 符号（PWM=y 下为 NEW），非交互 syncconfig
+          # 遇到 NEW 提示会 Error 1；显式置 n 避免交互（该驱动默认关，不影响固件功能）
+          echo '# CONFIG_KERNEL_PWM_AIROHA is not set' >> .config
+          make defconfig
           sel=$(grep -c '^CONFIG_TARGET_DEVICE_.*=y$' .config || true)
           echo ">>> 本组机型: ${sel:-0} / ${total_devs}（组 ${{ matrix.group }}/${{ matrix.total }}）"
           [ "${sel:-0}" -gt 0 ] || { echo '::warning::本组无机型，跳过编译'; echo 'EMPTY=1' >> "$GITHUB_ENV"; exit 0; }
