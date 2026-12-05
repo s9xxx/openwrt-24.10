@@ -127,6 +127,9 @@ jobs:
             echo '# CONFIG_SIGNED_PACKAGES is not set'
             echo '# CONFIG_SIGNATURE_CHECK is not set'
           } >> .config
+          # WiFi：24.10 wifi-scripts 默认不选；本 workflow 不并入设备配方，显式补入
+          echo 'CONFIG_PACKAGE_wifi-scripts=y' >> .config
+          echo 'CONFIG_PACKAGE_wpad-basic-mbedtls=y' >> .config
           make defconfig
           # 先全部关闭机型，再按平台列表开启
           sed -i -E 's|^CONFIG_TARGET_DEVICE_([A-Za-z0-9_-]+)=y$|# CONFIG_TARGET_DEVICE_\1 is not set|' .config
