@@ -263,6 +263,10 @@ jobs:
           grep -q '^CONFIG_PACKAGE_luci=y' .config || echo "::warning::LuCI 未启用"
           grep -q '^CONFIG_PACKAGE_luci-theme-argon=y' .config || echo "::warning::argon 未启用"
           # WiFi 校验：跟随仓库配置，不写死具体驱动；刷机后 LuCI 网络页必须能起无线
+          # 兜底：kiddin9 feed 递归依赖可能让 defconfig 丢掉 WiFi 关键符号，写回 .config
+          force_wifi() { local k="CONFIG_PACKAGE_$1"; grep -qE "^${k}=y$" .config && return 0; sed -i "s|^# ${k} is not set$|${k}=y|" .config; grep -qE "^${k}=y$" .config || echo "${k}=y" >> .config; }
+          force_wifi wifi-scripts
+          grep -qE '^CONFIG_PACKAGE_wpad-[a-z0-9-]+=y$' .config || force_wifi wpad-basic-mbedtls
           if [ "$TARGET" = "mediatek" ]; then
             grep -q '^CONFIG_PACKAGE_wifi-scripts=y$' .config \
               || { echo "::error::wifi-scripts 未进 rootfs，刷机后网络页没有无线"; exit 1; }
@@ -324,9 +328,11 @@ jobs:
           set -euo pipefail
           d="bin/targets/$TARGET"
           [ -n "$SUBTARGET" ] && d="$d/$SUBTARGET"
+          [ -d "$d" ] || d="bin/targets/$TARGET"
+          if [ -d "$d" ] && [ -z "$(find "$d" -type f -print -quit 2>/dev/null)" ]; then d="bin/targets/$TARGET"; fi
           mkdir -p out
           if [ -d "$d" ]; then
-            find "$d" -maxdepth 1 -type f \
+            find "$d" -type f \
               \( -name '*.bin' -o -name '*.itb' -o -name '*.img' -o -name '*.img.gz' \
                  -o -name '*.vmdk' -o -name '*.qcow2' -o -name '*.ubi' -o -name '*.trx' \
                  -o -name '*.tar.gz' -o -name '*.squashfs' -o -name '*.efi' \
