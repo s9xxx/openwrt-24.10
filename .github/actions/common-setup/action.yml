@@ -117,7 +117,7 @@ runs:
               mk="target/linux/$TARGET/image/$SUBTARGET.mk"
             else
               # 用 find 代替 ls：ls 无匹配返回 2，在 set -euo pipefail 下会让赋值语句失败并终止整个步骤
-            mk="$(find target/linux/$TARGET/image -maxdepth 1 -type f -name '*.mk' 2>/dev/null | tr '\n' ' ')"
+            mk="$(find target/linux/$TARGET/image -maxdepth 1 -type f -name '*.mk' 2>/dev/null | tr '\n' ' ' || true)"
             fi
             if [ -n "$mk" ] && [ -f devices/common/inject-istore-128m.py ]; then
               echo ">>> 注入 iStore 到: $mk"
