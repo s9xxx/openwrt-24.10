@@ -126,6 +126,8 @@ jobs:
             echo 'CONFIG_CCACHE=y'
             echo '# CONFIG_SIGNED_PACKAGES is not set'
             echo '# CONFIG_SIGNATURE_CHECK is not set'
+            echo 'CONFIG_PACKAGE_wifi-scripts=y'
+            echo 'CONFIG_PACKAGE_wpad-basic-mbedtls=y'
           } >> .config
           make defconfig
           # 先全部关闭机型，再按平台列表开启
