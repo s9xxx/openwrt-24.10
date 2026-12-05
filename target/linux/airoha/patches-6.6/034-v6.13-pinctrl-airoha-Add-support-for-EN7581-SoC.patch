@@ -2379,7 +2379,7 @@ Signed-off-by: Linus Walleij <linus.walleij@linaro.org>
 +{
 +	int err;
 +
-+	err = pinctrl_gpio_direction_output(chip->base + gpio);
++	err = pinctrl_gpio_direction_output(chip, gpio);
 +	if (err)
 +		return err;
 +
@@ -2502,7 +2502,7 @@ Signed-off-by: Linus Walleij <linus.walleij@linaro.org>
 +static int airoha_pinctrl_gpio_direction_input(struct gpio_chip *chip,
 +					       unsigned int gpio)
 +{
-+	return pinctrl_gpio_direction_input(chip->base + gpio);
++	return pinctrl_gpio_direction_input(chip, gpio);
 +}
 +
 +static int airoha_pinctrl_add_gpiochip(struct airoha_pinctrl *pinctrl,
