@@ -149,6 +149,12 @@ jobs:
             [ -d "$d" ] || continue
             for p in "$d"/*.patch; do
               [ -f "$p" ] || continue
+              case "$p" in
+                */tr3600.patch)
+                  echo "  ⏭ $p 跳过：24.10/6.6 内核无 mt7987b.dtsi，补丁虽失败但已落盘 DTS，会被无条件编译"
+                  continue
+                  ;;
+              esac
               if patch -p1 --forward --batch < "$p" >/dev/null 2>&1; then
                 echo "  ✔ $p"
               else
