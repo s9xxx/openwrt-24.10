@@ -41,12 +41,14 @@ NEW = 'reg = <0x580000 0x1FA80000>;'   # 硬改 512M：0x20000000 - 0x580000 = 5
 # ---------------------------------------------------------------------------
 # 1) rax3000m-nand overlay：ubi 分区扩到 506.5MB
 # ---------------------------------------------------------------------------
+# 上游源码树只有 mt7981b-cmcc-rax3000m-nand.dtso；-512.dtso 是本配方派生产物，
+# 必须基于上游原版生成，不能直接 load（否则干净构建里文件不存在会 FileNotFoundError）。
+src_ovl = '%s/mt7981b-cmcc-rax3000m-nand.dtso' % DTS
 rax_ovl = '%s/mt7981b-cmcc-rax3000m-nand-512.dtso' % DTS
-s = load(rax_ovl)
-if NEW not in s:
-    assert s.count(OLD) == 1, 'rax3000m ubi 分区锚点异常: %d（上游已改格式，需人工核对）' % s.count(OLD)
-    s = s.replace(OLD, NEW)
-    save(rax_ovl, s)
+s = load(src_ovl)
+assert s.count(OLD) == 1, 'rax3000m ubi 分区锚点异常: %d（上游已改格式，需人工核对）' % s.count(OLD)
+s = s.replace(OLD, NEW)
+save(rax_ovl, s)
 assert NEW in load(rax_ovl), 'rax3000m ubi 分区替换失败'
 print('✔ rax3000m: ubi 分区已扩为 506.5MB')
 
