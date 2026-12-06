@@ -272,51 +272,62 @@ for d in devices:
 print('✔ filogic.mk 校验通过')
 
 # ---------------------------------------------------------------------------
-# 4.5) platform.sh 路由：25.12 把 cmcc,rax3000m 放在 fit_do_upgrade / fit_check_image
-#      组里（FIT external rootfs 方案）；本方案是经典 NAND UBI 卷 + tar 升级，
-#      必须改到 nand_do_upgrade / nand_do_platform_check 分支
+# 4.5) platform.sh 路由（适配 openwrt-24.10 基线）
+#      24.10 的 platform_do_upgrade / platform_check_image 默认分支 (*) 本身
+#      就是 nand_do_upgrade / nand_do_platform_check；上游把 cmcc,rax3000m 放在
+#      FIT external rootfs 组（fit_do_upgrade + magic d00dfeed 校验），与本
+#      NAND UBI + tar 升级方案冲突。修复 = 从 FIT/magic 组摘除该机型，并显式
+#      加入 NAND 分支（显式列出，不依赖默认分支，避免上游改动）。
+#      注意：24.10 无 fit_check_image 符号，不能用 25.12 的机械判断逻辑。
 # ---------------------------------------------------------------------------
 ps = 'target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh'
-psrc = load(ps)
 BOARD_LINE = '\tcmcc,rax3000m|\\\n'
 
-if psrc.count('\tcmcc,rax3000m)') == 2:
+
+def route_ok(s):
+    up_body = s.split('platform_do_upgrade() {')[1].split('\n}\n')[0]
+    ck_body = s.split('platform_check_image() {')[1].split('\n}\n')[0]
+    fit_seg = up_body.split('fit_do_upgrade "$1"')[0]
+    magic_seg = ck_body.split('[ "$magic" != "d00dfeed" ]')[0]
+    return ('cmcc,rax3000m' not in fit_seg and 'cmcc,rax3000m' not in magic_seg
+            and '\tcmcc,rax3000m)\n\t\tnand_do_upgrade "$1"' in up_body
+            and '\tcmcc,rax3000m)\n\t\tnand_do_platform_check "$board" "$1"' in ck_body)
+
+
+def apply_platform(s):
+    # (1) FIT 组归属行全局唯一（24.10 仅 platform_do_upgrade 一处），直接摘除
+    assert s.count(BOARD_LINE) == 1, 'FIT 组 cmcc 归属行数量异常: %d' % s.count(BOARD_LINE)
+    s = s.replace(BOARD_LINE, '', 1)
+    # (2) platform_do_upgrade：默认 nand 分支前显式新增 cmcc case
+    up_anchor = '\t*)\n\t\tnand_do_upgrade "$1"\n\t\t;;\n'
+    assert s.count(up_anchor) == 1, 'do_upgrade 默认分支锚点异常: %d' % s.count(up_anchor)
+    s = s.replace(up_anchor,
+                  '\tcmcc,rax3000m)\n\t\tnand_do_upgrade "$1"\n\t\t;;\n' + up_anchor, 1)
+    # (3) platform_check_image：从 magic(d00dfeed) 组移除独立 case 行
+    a = s.index('platform_check_image() {')
+    e = s.index('\t*)', a)
+    seg = s[a:e]
+    standalone = '\tcmcc,rax3000m)\n'
+    assert seg.count(standalone) == 1, 'check_image cmcc 独立 case 锚点异常: %d' % seg.count(standalone)
+    s = s[:a] + seg.replace(standalone, '', 1) + s[e:]
+    # (4) check_image 默认 nand 分支前显式新增 cmcc case
+    ck_anchor = '\t*)\n\t\tnand_do_platform_check "$board" "$1"\n\t\treturn $?\n\t\t;;\n'
+    assert s.count(ck_anchor) == 1, 'check_image 默认分支锚点异常: %d' % s.count(ck_anchor)
+    s = s.replace(ck_anchor,
+                  '\tcmcc,rax3000m)\n\t\tnand_do_platform_check "$board" "$1"\n\t\treturn $?\n\t\t;;\n' + ck_anchor, 1)
+    return s
+
+
+psrc = load(ps)
+if route_ok(psrc):
     print('✔ platform.sh: cmcc,rax3000m 路由已就位，跳过')
 else:
-    def retarget(s, func_name, action_block, new_branch):
-        a = s.index(func_name)
-        e = s.index(action_block, a)
-        seg = s[a:e]
-        assert BOARD_LINE in seg, '%s: 未找到 cmcc,rax3000m 分组行' % func_name
-        seg = seg.replace(BOARD_LINE, '', 1)
-        s = s[:a] + seg + s[e:]
-        e2 = s.index(action_block, a) + len(action_block)
-        return s[:e2] + new_branch + s[e2:]
-
-    psrc = retarget(psrc, 'platform_do_upgrade() {',
-                    '\t\tfit_do_upgrade "$1"\n\t\t;;\n',
-                    '\tcmcc,rax3000m)\n\t\tnand_do_upgrade "$1"\n\t\t;;\n')
-    psrc = retarget(psrc, 'platform_check_image() {',
-                    '\t\tfit_check_image "$1"\n\t\treturn $?\n\t\t;;\n',
-                    '\tcmcc,rax3000m)\n\t\tnand_do_platform_check "$board" "$1"\n\t\treturn $?\n\t\t;;\n')
-
-    # platform_copy_config：从 emmc 组摘掉（NAND 升级不需要）
-    a = psrc.index('platform_copy_config() {')
-    e = psrc.index('mediatek,mt7988a-rfb)', a)
-    seg = psrc[a:e]
-    if BOARD_LINE in seg:
-        psrc = psrc[:a] + seg.replace(BOARD_LINE, '', 1) + psrc[e:]
-    save(ps, psrc)
+    save(ps, apply_platform(psrc))
     print('✔ platform.sh: cmcc,rax3000m 已路由到 nand_do_upgrade / nand_do_platform_check')
 
 final = load(ps)
-assert final.count('\tcmcc,rax3000m)') == 2, \
-    'platform.sh 路由分支数量异常: %d' % final.count('\tcmcc,rax3000m)')
-fit_grp = final.split('platform_do_upgrade() {')[1].split('fit_do_upgrade "$1"')[0]
-assert 'cmcc,rax3000m|' not in fit_grp, 'fit_do_upgrade 组仍含 cmcc,rax3000m'
-chk_grp = final.split('platform_check_image() {')[1].split('fit_check_image "$1"')[0]
-assert 'cmcc,rax3000m|' not in chk_grp, 'fit_check_image 组仍含 cmcc,rax3000m'
-print('✔ platform.sh: cmcc,rax3000m 已路由到 nand_do_upgrade / nand_do_platform_check')
+assert route_ok(final), 'platform.sh 路由改写校验失败'
+print('✔ platform.sh: cmcc,rax3000m 路由校验通过')
 PYEOF
 
 # ---------------------------------------------------------------------------
