@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CI Fix <ci@local>
+Subject: [PATCH] net: airoha: fix pcs-airoha.h include path
+
+310-10 adds "#include <linux/pcs/pcs-airoha.h>" but 310-09 installs the
+header at drivers/net/pcs/airoha/pcs-airoha.h, not include/linux/pcs/.
+Use a relative path from drivers/net/ethernet/airoha/ so airoha_eth.c
+finds airoha_pcs_create()/airoha_pcs_destroy() declarations.
+
+---
+ drivers/net/ethernet/airoha/airoha_eth.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -8,7 +8,7 @@
+ #include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
+ #include <linux/tcp.h>
+-#include <linux/pcs/pcs-airoha.h>
++#include "../../pcs/airoha/pcs-airoha.h"
+ #include <linux/u64_stats_sync.h>
+ #include <net/dst_metadata.h>
+ #include <net/page_pool/helpers.h>
+--
+2.43.0
+
