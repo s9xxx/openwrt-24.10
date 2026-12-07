@@ -83,6 +83,30 @@ for d in devices:
     assert 'DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000m-emmc\n' in final, 'eMMC overlay 缺失'
     assert 'ARTIFACT/emmc-bl31-uboot.fip :=' in final, 'eMMC FIP 产物缺失'
 print('✔ filogic.mk 校验通过（eMMC 双机型）')
+
+# eMMC preloader/FIP 由 u-boot-mediatek 的 mt7981_cmcc_rax3000m-emmc 变体生成，
+# 该变体 DEPENDS 自动带入 trusted-firmware-a-mt7981-emmc-ddr4（bl2.img）。
+# 注入机型的 Device 名不在其 BUILD_DEVICES 中，defconfig 不会选中该变体，
+# 镜像阶段就会因缺 mt7981-emmc-ddr4-bl2.img 失败；这里补上覆盖。
+import re
+ub = 'package/boot/uboot-mediatek/Makefile'
+umk = load(ub)
+start = umk.find('define U-Boot/mt7981_cmcc_rax3000m-emmc')
+assert start >= 0, 'u-boot eMMC 变体锚点缺失'
+end = umk.find('endef', start)
+assert end > start, 'u-boot eMMC 变体块未闭合'
+block = umk[start:end]
+if 'cmcc_rax3000m_emmc' not in block:
+    block2, n = re.subn(r'(BUILD_DEVICES:=cmcc_rax3000m)(\r?\n)',
+                        r'\1 cmcc_rax3000m_emmc cmcc_xr30_emmc\2', block, count=1)
+    assert n == 1, 'u-boot eMMC BUILD_DEVICES 锚点异常'
+    umk = umk[:start] + block2 + umk[end:]
+    save(ub, umk)
+final_ub = load(ub)
+s2 = final_ub.find('define U-Boot/mt7981_cmcc_rax3000m-emmc')
+e2 = final_ub.find('endef', s2)
+assert 'cmcc_rax3000m_emmc' in final_ub[s2:e2], 'u-boot BUILD_DEVICES 未覆盖注入机型'
+print('✔ u-boot eMMC 变体已覆盖注入机型（含 ATF bl2 依赖）')
 PYEOF
 
 # WiFi 双保险：驱动包必须在设备块里
