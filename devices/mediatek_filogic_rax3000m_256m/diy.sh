@@ -275,37 +275,64 @@ print('✔ filogic.mk 校验通过')
 #      必须改到 nand_do_upgrade / nand_do_platform_check 分支
 # ---------------------------------------------------------------------------
 ps = 'target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh'
-psrc = load(ps)
-BOARD_LINE = '\tcmcc,rax3000m|\\\n'
+s = load(ps)
+CMCC = 'cmcc,rax3000m'
 
-if psrc.count('\tcmcc,rax3000m)') == 2:
-    print('✔ platform.sh: cmcc,rax3000m 路由已就位，跳过')
-else:
-    def retarget(s, func_name, action_block, new_branch):
-        a = s.index(func_name)
-        e = s.index(action_block, a)
-        seg = s[a:e]
-        assert BOARD_LINE in seg, '%s: 未找到 cmcc,rax3000m 分组行' % func_name
-        seg = seg.replace(BOARD_LINE, '', 1)
-        s = s[:a] + seg + s[e:]
-        e2 = s.index(action_block, a) + len(action_block)
-        return s[:e2] + new_branch + s[e2:]
+def is_pat(ln):
+    t = ln.rstrip()
+    return ln.startswith('\t') and not ln.startswith('\t\t') and t.endswith((')', '|', '|\\'))
 
-    psrc = retarget(psrc, 'platform_do_upgrade() {',
-                    '\t\tfit_do_upgrade "$1"\n\t\t;;\n',
-                    '\tcmcc,rax3000m)\n\t\tnand_do_upgrade "$1"\n\t\t;;\n')
-    psrc = retarget(psrc, 'platform_check_image() {',
-                    '\t\tfit_check_image "$1"\n\t\treturn $?\n\t\t;;\n',
-                    '\tcmcc,rax3000m)\n\t\tnand_do_platform_check "$board" "$1"\n\t\treturn $?\n\t\t;;\n')
+def route(s, func, actions):
+    a = s.index(func + '() {')
+    head = '\n\tcase "$board" in'
+    b = s.index(head, a) + len(head)
+    e = s.index('\n\tesac', b)
+    blocks, cur = [], []
+    for ln in s[b:e].splitlines(True):
+        cur.append(ln)
+        if ln.strip() == ';;':
+            blocks.append(cur)
+            cur = []
+    if cur:
+        blocks.append(cur)
+    out, removed, has_nand = [], 0, False
+    for blk in blocks:
+        pats = [ln for ln in blk if is_pat(ln)]
+        body = ''.join(ln for ln in blk if not is_pat(ln))
+        hit = [ln for ln in pats if CMCC in ln]
+        if not hit:
+            out.append(''.join(blk))
+            continue
+        fit = any(x in body for x in ('fit_do_upgrade', 'fit_check_image', 'd00dfeed'))
+        if fit:
+            kept = [ln for ln in pats if CMCC not in ln]
+            removed += 1
+            if kept:
+                out.append(''.join(kept) + body)
+        else:
+            out.append(''.join(blk))
+            has_nand = True
+    if not has_nand:
+        branch = '\t%s)\n' % CMCC + ''.join('\t\t%s\n' % x for x in actions) + '\t\t;;\n'
+        pos = len(out)
+        for i, blk in enumerate(out):
+            if any(ln.strip() == '*)' for ln in blk):
+                pos = i
+                break
+        out.insert(pos, branch)
+    return s[:b] + ''.join(out) + s[e:], removed
 
-    # platform_copy_config：从 emmc 组摘掉（NAND 升级不需要）
-    a = psrc.index('platform_copy_config() {')
-    e = psrc.index('mediatek,mt7988a-rfb)', a)
-    seg = psrc[a:e]
-    if BOARD_LINE in seg:
-        psrc = psrc[:a] + seg.replace(BOARD_LINE, '', 1) + psrc[e:]
-    save(ps, psrc)
-    print('✔ platform.sh: cmcc,rax3000m 已路由到 nand_do_upgrade / nand_do_platform_check')
+s, n1 = route(s, 'platform_do_upgrade', ['nand_do_upgrade "$1"'])
+s, n2 = route(s, 'platform_check_image', ['nand_do_platform_check "$board" "$1"', 'return $?'])
+save(ps, s)
+final = load(ps)
+fitseg = final.split('platform_do_upgrade() {')[1].split('\tesac')[0]
+assert CMCC + '|' not in fitseg, 'fit_do_upgrade 组仍含 cmcc,rax3000m'
+assert CMCC + ')\n\t\tnand_do_upgrade "$1"' in final, 'nand_do_upgrade 分支缺失'
+chkseg = final.split('platform_check_image() {')[1].split('\tesac')[0]
+assert CMCC + '|' not in chkseg and CMCC + ')\n\t\t[ "$magic"' not in chkseg, 'fit_check_image 组仍含 cmcc,rax3000m'
+assert CMCC + ')\n\t\tnand_do_platform_check "$board" "$1"' in final, 'nand_do_platform_check 分支缺失'
+print('✔ platform.sh: cmcc,rax3000m 已路由到 NAND 升级（移出 FIT 组 %d 处）' % (n1 + n2))
 
 final = load(ps)
 assert final.count('\tcmcc,rax3000m)') == 2, \
