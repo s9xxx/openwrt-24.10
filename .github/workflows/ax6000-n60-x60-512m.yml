@@ -185,6 +185,18 @@ jobs:
             echo "src-link argon $ARGON_LOCAL" >> feeds.conf.default
             echo ">>> 已注入 ImmortalWrt luci-theme-argon（本地 feed）"
           fi
+          # argon 本地源是在上面 feeds install -a 之后才写入 feeds.conf.default 的，
+          # 必须再 update+install 一次，把它注册到 package/feeds/argon/luci-theme-argon。
+          # 否则 vendor.sh collections 注入的 +luci-theme-argon 依赖找不到包，
+          # package/install 阶段报 "cannot find dependency luci-theme-argon for luci-light"，
+          # 三个机型 job 全部失败（2026-12-11 修复）。
+          ./scripts/feeds update argon
+          ./scripts/feeds install -a
+          if [ -d package/feeds/argon/luci-theme-argon ]; then
+            echo ">>> argon 主题已注册到 package/feeds"
+          else
+            echo "::warning::argon 主题未能通过 feeds 注册，构建可能因 luci-light 依赖失败"
+          fi
           bash "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" store
 
       - name: 准备默认主题（vantage，24.10 支持；不可用则回退 argon）
