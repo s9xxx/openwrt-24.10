@@ -173,6 +173,18 @@ jobs:
             sleep 20
             [ "$i" = "3" ] && exit 1
           done
+          # 官方 25.12 luci feed 无 argon；从 ImmortalWrt 补本地 feed（已修 luci.mk 路径）
+          ARGON_LOCAL="$GITHUB_WORKSPACE/argon-feed"
+          if ! grep -q '^src-link argon ' feeds.conf.default; then
+            rm -rf "$ARGON_LOCAL" /tmp/imm-luci-argon
+            mkdir -p "$ARGON_LOCAL"
+            git clone -q --depth 1 -b openwrt-25.12 https://github.com/immortalwrt/luci.git /tmp/imm-luci-argon
+            cp -a /tmp/imm-luci-argon/themes/luci-theme-argon "$ARGON_LOCAL/"
+            sed -i 's|^include ../../luci.mk$|include $(TOPDIR)/feeds/luci/luci.mk|' \
+              "$ARGON_LOCAL/luci-theme-argon/Makefile"
+            echo "src-link argon $ARGON_LOCAL" >> feeds.conf.default
+            echo ">>> 已注入 ImmortalWrt luci-theme-argon（本地 feed）"
+          fi
           bash "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" store
 
       - name: 准备默认主题（vantage，24.10 支持；不可用则回退 argon）
@@ -242,6 +254,11 @@ jobs:
           grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config \
             || echo 'CONFIG_PACKAGE_luci-app-store=y' >> .config
           make defconfig >/dev/null 2>&1 || true
+          # 主题包同样会被 defconfig 丢弃，但 luci-light 显式依赖它；必须写回
+          THEME_NAME=$(cat "$GITHUB_WORKSPACE/.theme" 2>/dev/null || echo vantage)
+          grep -qE "^CONFIG_PACKAGE_luci-theme-${THEME_NAME}=y$" .config \
+            || echo "CONFIG_PACKAGE_luci-theme-${THEME_NAME}=y" >> .config
+          echo ">>> 已写回主题 ${THEME_NAME}（defconfig 之后）"
           echo ">>> 本组机型: ${{ matrix.dev }} (组 ${{ matrix.group }}/3)"
           echo "===== 校验 ====="
           n_dev=$(grep -cE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || true)
