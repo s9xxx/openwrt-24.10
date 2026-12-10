@@ -334,14 +334,6 @@ assert CMCC + '|' not in chkseg and CMCC + ')\n\t\t[ "$magic"' not in chkseg, 'f
 assert CMCC + ')\n\t\tnand_do_platform_check "$board" "$1"' in final, 'nand_do_platform_check 分支缺失'
 print('✔ platform.sh: cmcc,rax3000m 已路由到 NAND 升级（移出 FIT 组 %d 处）' % (n1 + n2))
 
-final = load(ps)
-assert final.count('\tcmcc,rax3000m)') == 2, \
-    'platform.sh 路由分支数量异常: %d' % final.count('\tcmcc,rax3000m)')
-fit_grp = final.split('platform_do_upgrade() {')[1].split('fit_do_upgrade "$1"')[0]
-assert 'cmcc,rax3000m|' not in fit_grp, 'fit_do_upgrade 组仍含 cmcc,rax3000m'
-chk_grp = final.split('platform_check_image() {')[1].split('fit_check_image "$1"')[0]
-assert 'cmcc,rax3000m|' not in chk_grp, 'fit_check_image 组仍含 cmcc,rax3000m'
-print('✔ platform.sh: cmcc,rax3000m 已路由到 nand_do_upgrade / nand_do_platform_check')
 PYEOF
 
 # ---------------------------------------------------------------------------
