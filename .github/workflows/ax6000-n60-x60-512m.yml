@@ -163,17 +163,7 @@ jobs:
           # iStore 官方源（市场 + 中文语言包）；theme/store/中文 的统一逻辑在
           # .github/scripts/vendor.sh，四个 workflow 共用，避免各写一份走偏
           bash "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" feed
-          for i in 1 2 3; do
-            if ./scripts/feeds update -a && ./scripts/feeds install -a; then
-              echo ">>> feeds 完成"
-              break
-            fi
-            echo ">>> 第 $i 次 feeds 失败，20 秒后重试"
-            rm -rf feeds
-            sleep 20
-            [ "$i" = "3" ] && exit 1
-          done
-          # 官方 25.12 luci feed 无 argon；从 ImmortalWrt 补本地 feed（已修 luci.mk 路径）
+          # 官方 luci feed 无 argon；必须在 feeds update/install 之前注入本地 feed
           ARGON_LOCAL="$GITHUB_WORKSPACE/argon-feed"
           if ! grep -q '^src-link argon ' feeds.conf.default; then
             rm -rf "$ARGON_LOCAL" /tmp/imm-luci-argon
@@ -183,20 +173,21 @@ jobs:
             sed -i 's|^include ../../luci.mk$|include $(TOPDIR)/feeds/luci/luci.mk|' \
               "$ARGON_LOCAL/luci-theme-argon/Makefile"
             echo "src-link argon $ARGON_LOCAL" >> feeds.conf.default
-            echo ">>> 已注入 ImmortalWrt luci-theme-argon（本地 feed）"
+            echo ">>> 已注入 ImmortalWrt luci-theme-argon（本地 feed，install 之前）"
           fi
-          # argon 本地源是在上面 feeds install -a 之后才写入 feeds.conf.default 的，
-          # 必须再 update+install 一次，把它注册到 package/feeds/argon/luci-theme-argon。
-          # 否则 vendor.sh collections 注入的 +luci-theme-argon 依赖找不到包，
-          # package/install 阶段报 "cannot find dependency luci-theme-argon for luci-light"，
-          # 三个机型 job 全部失败（2026-12-11 修复）。
-          ./scripts/feeds update argon
-          ./scripts/feeds install -a
-          if [ -d package/feeds/argon/luci-theme-argon ]; then
-            echo ">>> argon 主题已注册到 package/feeds"
-          else
-            echo "::warning::argon 主题未能通过 feeds 注册，构建可能因 luci-light 依赖失败"
-          fi
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a && ./scripts/feeds install -a; then
+              echo ">>> feeds 完成"
+              [ -d feeds/luci/themes/luci-theme-argon ] || [ -d package/feeds/argon/luci-theme-argon ] \
+                || { echo "::error::luci-theme-argon 未被 feeds install，主题依赖会失败"; exit 1; }
+              echo ">>> argon 主题已在 feeds 中"
+              break
+            fi
+            echo ">>> 第 $i 次 feeds 失败，20 秒后重试"
+            rm -rf feeds
+            sleep 20
+            [ "$i" = "3" ] && exit 1
+          done
           bash "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" store
 
       - name: 准备默认主题（vantage，24.10 支持；不可用则回退 argon）
@@ -222,11 +213,6 @@ jobs:
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           CONFIG_PACKAGE_kmod-mt7915e=y
-          # DEVICE_PACKAGES 显式选入（否则 apk add 报 no such package）
-          CONFIG_PACKAGE_kmod-leds-ws2812b=y
-          CONFIG_PACKAGE_kmod-usb3=y
-          CONFIG_PACKAGE_automount=y
-          CONFIG_PACKAGE_kmod-usb-ledtrig-usbport=y
           CONFIG_PACKAGE_kmod-mt7986-firmware=y
           CONFIG_PACKAGE_mt7986-wo-firmware=y
           CONFIG_PACKAGE_wpad-openssl=y
