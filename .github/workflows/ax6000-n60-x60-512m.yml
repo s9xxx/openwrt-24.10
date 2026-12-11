@@ -168,7 +168,8 @@ jobs:
           if ! grep -q '^src-link argon ' feeds.conf.default; then
             rm -rf "$ARGON_LOCAL" /tmp/imm-luci-argon
             mkdir -p "$ARGON_LOCAL"
-            git clone -q --depth 1 -b openwrt-25.12 https://github.com/immortalwrt/luci.git /tmp/imm-luci-argon
+            # 24.10 源码树没有 wget-any / ucode-mod-math，必须用 24.10 分支的 argon（依赖 +wget +jsonfilter）
+            git clone -q --depth 1 -b openwrt-24.10 https://github.com/immortalwrt/luci.git /tmp/imm-luci-argon
             cp -a /tmp/imm-luci-argon/themes/luci-theme-argon "$ARGON_LOCAL/"
             sed -i 's|^include ../../luci.mk$|include $(TOPDIR)/feeds/luci/luci.mk|' \
               "$ARGON_LOCAL/luci-theme-argon/Makefile"
