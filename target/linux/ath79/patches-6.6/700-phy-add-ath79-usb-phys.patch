@@ -150,7 +150,7 @@ Signed-off-by: John Crispin <john@phrozen.org>
 +		if (ret)
 +			return dev_err_probe(&pdev->dev, ret, "failed to request gpio");
 +
-+		gpio_export_with_name(gpio_to_desc(priv->gpio), 0, dev_name(&pdev->dev));
++		gpiod_export(gpio_to_desc(priv->gpio), 0);
 +		gpio_set_value(priv->gpio, 1);
 +	}
 +
@@ -273,7 +273,7 @@ Signed-off-by: John Crispin <john@phrozen.org>
 +		int ret = devm_gpio_request(&pdev->dev, priv->gpio, dev_name(&pdev->dev));
 +		if (ret)
 +			return dev_err_probe(&pdev->dev, ret, "failed to request gpio");
-+		gpio_export_with_name(gpio_to_desc(priv->gpio), 0, dev_name(&pdev->dev));
++		gpiod_export(gpio_to_desc(priv->gpio), 0);
 +		gpio_set_value(priv->gpio, 1);
 +	}
 +
